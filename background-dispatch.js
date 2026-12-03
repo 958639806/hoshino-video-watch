@@ -1,7 +1,7 @@
 import { createHash, randomUUID } from "node:crypto";
 
 const evidenceTool = "hoshino_video_evidence";
-const evidenceToolPattern = /^(?:(?:mcp__openclaw__|openclaw__|openclaw_direct__))?hoshino_video_evidence$/u;
+const evidenceToolPattern = /^(?:mcp__openclaw__|openclaw__|openclaw_direct__|openclaw)?hoshino_video_evidence$/u;
 const groupSession = /^agent:([a-z0-9_-]+):qqbot:group:[^:\s]+$/u;
 const workerSession = /^agent:[a-z0-9_-]+:subagent:hoshino-watch-/u;
 const maxWorkers = 8;
@@ -35,8 +35,9 @@ export function createVideoDispatch({ now = Date.now } = {}) {
   async function dispatch(api, event, ctx, targets) {
     const session = ctx?.sessionKey;
     const agent = groupSession.exec(session || "")?.[1];
+    // QQ's group label is optional, so the host can report isGroup=false for a group session.
     if (!agent || ctx.channelId !== "qqbot" || ctx.trigger && ctx.trigger !== "user" ||
-        event?.isGroup === false || event?.channel && event.channel !== "qqbot" ||
+        event?.channel && event.channel !== "qqbot" ||
         event?.sessionKey && event.sessionKey !== session ||
         !hasId(ctx.accountId) || !hasId(ctx.senderId) || event?.senderId !== ctx.senderId ||
         !hasId(ctx.messageId) || event?.messageId !== ctx.messageId ||

@@ -8,7 +8,8 @@ const validId = value => typeof value === "string" && value.length > 0 && value.
 const videoExt = /\.(?:mp4|mkv|webm|mov|m4v|avi|ts|mts|m2ts|flv|wmv|mpeg|mpg|3gp|ogv)$/iu;
 const genericExt = /\.(?:bin|dat|file)$/iu;
 const ttl = 30 * 60_000;
-const choiceError = "请把要看的视频文件或支持的平台视频链接发在本条 QQ 消息里。";
+const choiceError = "当前 QQ 消息里没有可读取的视频附件或受支持的视频链接。";
+const bindingError = "视频工具未能绑定当前 QQ 消息，尚未开始读取视频。";
 
 function videoAttachment(path, mime = "", allowUnknown = true) {
   if (typeof path !== "string" || path.length > 4096 || /[\x00-\x1f]/u.test(path) ||
@@ -56,15 +57,16 @@ export function validateOptions(params = {}) {
 
 function principal(event, ctx, prompt = false) {
   const r = ctx.requester;
-  const hookChannel = ctx.channel ?? ctx.messageProvider ?? ctx.channelId;
-  const channel = r?.channel ?? hookChannel;
+  // Agent hooks can use channelId for the raw conversation ID.
+  const hookChannel = ctx.channel ?? ctx.messageProvider;
+  const channel = r?.channel ?? hookChannel ?? (prompt ? ctx.channelId : undefined);
   const account = r?.accountId ?? ctx.accountId;
   const sender = r?.senderId ?? ctx.senderId;
   const message = r?.sourceMessageId ?? (prompt ? event.currentUserMessageId ?? ctx.runId : undefined);
   if (channel !== "qqbot" || ![ctx.sessionKey, account, sender, message].every(validId) ||
       (!prompt && !r) || (r?.trigger ?? ctx.trigger ?? "user") !== "user" ||
-      ((ctx.channel || ctx.messageProvider || (!prompt && !r)) && hookChannel !== channel) ||
-      (!prompt && ctx.channelId && ctx.channelId !== channel) || (ctx.accountId && ctx.accountId !== account) ||
+      (ctx.channel && ctx.channel !== channel) || (ctx.messageProvider && ctx.messageProvider !== channel) ||
+      (ctx.accountId && ctx.accountId !== account) ||
       (ctx.senderId && ctx.senderId !== sender) || (event.sessionKey && event.sessionKey !== ctx.sessionKey) ||
       (prompt && r && event.currentUserMessageId && event.currentUserMessageId !== message) ||
       (prompt && !r && ctx.inputProvenance?.kind && ctx.inputProvenance.kind !== "external_user")) return;
@@ -172,7 +174,7 @@ export function createBindings({ now = Date.now, resolveOrigin } = {}) {
       const run = ctx.runId || event.runId, id = event.toolCallId || ctx.toolCallId;
       if (!p || !validId(run) || !validId(id) ||
           (event.runId && ctx.runId && event.runId !== ctx.runId) ||
-          (event.toolCallId && ctx.toolCallId && event.toolCallId !== ctx.toolCallId)) throw new Error(choiceError);
+          (event.toolCallId && ctx.toolCallId && event.toolCallId !== ctx.toolCallId)) throw new Error(bindingError);
       const sources = sourcesFor(event, ctx);
       if (!sources.some(source => source.readable)) throw new Error(choiceError);
       if (!params.sourceIndex && sources.length > 1) throw new Error(`请指定本条消息中可读取的视频序号 ${choices(sources)}。`);
@@ -187,7 +189,7 @@ export function createBindings({ now = Date.now, resolveOrigin } = {}) {
   function take(callId, args, ctx) {
     const key = callKey(ctx.sessionKey, callId);
     const record = recent(calls, key);
-    if (!record) throw new Error(choiceError);
+    if (!record) throw new Error(bindingError);
     const { p, run } = record;
     const r = ctx.requester;
     if ((ctx.runId && ctx.runId !== run) || (ctx.agentAccountId && ctx.agentAccountId !== p.account) ||
@@ -197,7 +199,7 @@ export function createBindings({ now = Date.now, resolveOrigin } = {}) {
         (r && (r.channel !== "qqbot" || r.accountId !== p.account || r.senderId !== p.sender ||
           r.sourceMessageId !== p.message || (r.trigger && r.trigger !== "user") ||
           (record.target.source.kind === "file" && Array.isArray(r.readAssets) && !r.readAssets.includes(record.target.source.value))))) {
-      throw new Error(choiceError);
+      throw new Error(bindingError);
     }
     calls.delete(key);
     const supplied = validateOptions(args);

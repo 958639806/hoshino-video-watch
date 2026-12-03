@@ -42,6 +42,20 @@ test("the original platform URL comes only from the bound QQ receipt", () => {
   ]) blocked(b.bind({ ...tool, currentUserMessage: link }, wrong));
 });
 
+test("a QQ Douyin share binds when the agent tool hook exposes a conversation ID as channelId", () => {
+  const b = createBindings();
+  const douyin = "https://v.douyin.com/Abc123Xyz12/";
+  receive(b, `打开抖音看看 ${douyin} ，复制这条消息`, []);
+  const native = {
+    sessionKey: session, channelId: "one", runId: "run", requester: ctx.requester,
+  };
+  assert.equal(b.bind(tool, native), undefined);
+  assert.deepEqual(b.take("tool", {}, native).target.source, { kind: "url", value: douyin });
+  assert.match(b.bind(tool, { ...native, messageProvider: "other" }).blockReason, /未能绑定/u);
+  assert.match(b.bind(tool, { ...native, requester: { ...native.requester, sourceMessageId: "later" } }).blockReason,
+    /没有可读取/u);
+});
+
 test("paths typed by a user, image paths, unsupplied media parameters and unsupported hosts do not bind", () => {
   const b = createBindings();
   receive(b, `[Attachment: ${path}] file:///qq/media/x.mp4 https://www.youtube.com.invalid/watch?v=dQw4w9WgXcQ`, [
@@ -100,7 +114,7 @@ test("mismatched hook identity, run IDs, execution args, and expired receipts fa
   const b = createBindings({ now: () => time });
   receive(b, link, []);
   blocked(b.bind({ ...tool, runId: "other-run" }, ctx));
-  blocked(b.bind(tool, { ...ctx, channelId: "other" }));
+  blocked(b.bind(tool, { ...ctx, channel: "other" }));
   for (const params of [{ start: NaN }, { end: 0 }, { start: 4, end: 3 }, { frames: 1 }, { frames: 33 }]) {
     blocked(b.bind({ ...tool, params }, ctx));
   }

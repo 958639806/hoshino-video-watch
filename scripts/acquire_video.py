@@ -32,6 +32,11 @@ EXTRACTORS = {"bilibili": "BiliBili", "youtube": "Youtube", "vimeo": "Vimeo",
               "tiktok": "TikTok", "douyin": "Douyin", "wikimedia": "Wikimedia"}
 MEDIA_EXTS = {"mp4", "webm", "flv", "mov", "mkv", "m4a", "mp3", "ogg", "ogv", "aac", "opus"}
 SHORT_HOSTS = {"b23.tv", "v.douyin.com", "vm.tiktok.com", "vt.tiktok.com"}
+DOUYIN_MOBILE_UA = (
+    "Mozilla/5.0 (iPhone; CPU iPhone OS 17_5 like Mac OS X) AppleWebKit/605.1.15 "
+    "Version/17.5 Mobile/15E148 Safari/604.1"
+)
+DOUYIN_SSR_DATA = re.compile(r"<script(?:\s[^>]*)?>\s*window\._SSR_DATA\s*=\s*")
 
 
 class Unavailable(Exception):
@@ -70,6 +75,8 @@ def canonical(raw):
             raise Unavailable("unsupported_url")
         return site, "https://www.youtube.com/watch?v=" + ids[0]
     if site == "douyin":
+        if path.startswith(("/note/", "/share/note/")):
+            raise Unavailable("douyin_note_unavailable")
         path = "/video/" + path.rsplit("/", 1)[-1]
     if site == "vimeo":
         # Public player uses the same numeric ID. The Vimeo webpage extractor
@@ -194,11 +201,57 @@ def to_vtt(data, ext):
     return text
 
 
+def douyin_jingxuan(dl, request_class, video_id):
+    page = f"https://jingxuan.douyin.com/m/video/{video_id}"
+    with dl.urlopen(request_class(page, headers={"User-Agent": DOUYIN_MOBILE_UA})) as response:
+        document = response.read(MAX_METADATA + 1).decode("utf-8")
+    match = DOUYIN_SSR_DATA.search(document)
+    if not match:
+        raise Unavailable("douyin_public_player_unavailable")
+    try:
+        payload, _ = json.JSONDecoder().raw_decode(document, match.end())
+        result = payload["data"]["storeState"]["detail"]["videoData"]["result"]
+        model = json.loads(result["video_model"])
+        if result["gid"] != video_id or result["video_id"] != model["video_id"]:
+            raise Unavailable("douyin_public_player_unavailable")
+        duration, renditions = model["video_duration"], model["video_list"]
+        if (model["status"] != 10 or model["media_type"] != "video" or not isinstance(renditions, list)
+                or type(duration) not in {int, float} or not duration > 0):
+            raise Unavailable("douyin_public_player_unavailable")
+    except (KeyError, TypeError, ValueError):
+        raise Unavailable("douyin_public_player_unavailable") from None
+
+    formats = []
+    for entry in renditions:
+        try:
+            src = entry["main_url"]
+            url = urlsplit(src)
+            meta = entry["video_meta"]
+            width, height, size = meta["vwidth"], meta["vheight"], meta["size"]
+            codec = meta["codec_type"]
+            if (len(src) > 8192 or re.search(r"[\x00-\x20\\\x7f]", src)
+                    or url.scheme != "https" or url.port not in (None, 443)
+                    or url.username is not None or url.password is not None
+                    or not (url.hostname or "").endswith(".douyinvod.com")
+                    or meta["vtype"] != "mp4" or codec not in {"h264", "h265"}
+                    or any(type(i) is not int or i <= 0 for i in (width, height, size))):
+                continue
+        except (AttributeError, KeyError, TypeError, ValueError):
+            continue
+        formats.append({"url": src, "protocol": "https", "ext": "mp4", "vcodec": codec,
+                        "height": min(width, height), "filesize": size})
+    if not formats:
+        raise Unavailable("douyin_public_player_unavailable")
+    return {"duration": duration, "formats": formats,
+            "http_headers": {"User-Agent": DOUYIN_MOBILE_UA, "Referer": page}}
+
+
 def fetch_video(url, site, folder):
     os.environ["YTDLP_NO_PLUGINS"] = "1"
     try:
         from yt_dlp import YoutubeDL
         from yt_dlp.networking import Request
+        from yt_dlp.networking.exceptions import RequestError
     except ImportError:
         raise Unavailable("yt_dlp_missing") from None
     restrict_network()
@@ -241,9 +294,18 @@ def fetch_video(url, site, folder):
             "writesubtitles": True, "writeautomaticsub": True, "js_runtimes": {},
             "remote_components": set(), "http_headers": {"Accept-Encoding": "identity"}}
     with PublicDL(opts) as dl:
+        info = None
+        if site == "douyin":
+            try:
+                info = douyin_jingxuan(dl, Request, urlsplit(url).path.rsplit("/", 1)[-1])
+            except (RequestError, Unavailable, UnicodeError) as exc:
+                reason = public_error(exc)
+                if reason in {"network_address_blocked", "metadata_too_large"}:
+                    raise Unavailable(reason) from None
         # The selected extractor returns one video. Never dispatch a returned
         # URL, collection, external manifest, or user-specified extractor.
-        info = dl.extract_info(url, download=False, process=False, ie_key=EXTRACTORS[site])
+        if info is None:
+            info = dl.extract_info(url, download=False, process=False, ie_key=EXTRACTORS[site])
         if not info or info.get("_type", "video") != "video":
             raise Unavailable("single_video_required")
         if info.get("is_live") or info.get("live_status") in {"is_live", "is_upcoming", "post_live"}:
@@ -331,7 +393,7 @@ def save_caption(dl, request_class, info, folder):
     return None
 
 
-def public_error(exc):
+def public_error(exc, site=None):
     # yt-dlp may wrap a network rejection. Never echo a signed URL, metadata,
     # a filename from the remote service, or account/authentication messages.
     seen = set()
@@ -345,8 +407,10 @@ def public_error(exc):
             return str(exc)
         if "network_address_blocked" in str(exc):
             return "network_address_blocked"
+        if site == "douyin" and "Fresh cookies (not necessarily logged in) are needed" in str(exc):
+            return "douyin_access_required"
         pending.extend([exc.__cause__, exc.__context__, getattr(exc, "cause", None)])
-        pending.extend(getattr(exc, "unexpected_errors", []))
+        pending.extend(getattr(exc, "unexpected_errors", None) or [])
     return "platform_fetch_failed"
 
 
@@ -354,7 +418,7 @@ def worker(url, site, folder, sender):
     try:
         sender.send(fetch_video(url, site, folder))
     except Exception as exc:
-        sender.send({"error": public_error(exc)})
+        sender.send({"error": public_error(exc, site)})
     finally:
         sender.close()
 

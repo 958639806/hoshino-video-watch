@@ -15,7 +15,8 @@
 | --- | --- |
 | QQ 视频附件 | 宿主读取 QQ 适配器提供的本地附件，通过 FFprobe 和 FFmpeg 检测、解码。 |
 | 哔哩哔哩、b23 短链 | 默认使用通用下载。可将公开链接交给自建 SSH 节点取源、抽帧，支持链接里的分 P。 |
-| YouTube、Vimeo、抖音、TikTok、Wikimedia Commons | 使用公开链接获取媒体和平台提供的可用字幕。 |
+| 抖音公开视频、`v.douyin.com` 短链 | 解析短链后优先使用抖音精选公开播放器取视频。短链也可能指向图文笔记，此时插件会说明该来源类型。 |
+| YouTube、Vimeo、TikTok、Wikimedia Commons | 使用公开链接获取媒体和平台提供的可用字幕。 |
 
 平台支持范围以 [`scripts/platforms.json`](scripts/platforms.json) 为准。登录、DRM、仅 HLS 或其他播放限制可能导致链接无法读取。
 

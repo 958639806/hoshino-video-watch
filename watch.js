@@ -224,6 +224,10 @@ export async function watchVideo(source, options = {}, config = {}, signal) {
       if (fetch.code || acquired.status !== "ok") {
         // Only the worker's sanitized, bounded reason is suitable for a group reply.
         const reason = String(acquired.reason || "").slice(0, 240);
+        if (reason === "douyin_note_unavailable")
+          return failure("这条抖音链接指向图文笔记，当前无法从笔记提取视频。如果里面有想让我看的片段，可以直接发视频文件。");
+        if (reason === "douyin_access_required")
+          return failure("抖音暂时没有向当前服务提供可播放的视频。如果方便，可以直接发视频文件。");
         return failure(`未取得可播放的视频${reason ? `（${reason}）` : ""}。可以直接发视频文件。`);
       }
       media = await inside(download, acquired.media_path, 512 * mib);

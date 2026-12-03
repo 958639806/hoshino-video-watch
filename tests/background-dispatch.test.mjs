@@ -57,7 +57,10 @@ test("only exact bound QQ group origins may dispatch and failed admissions can r
   assert.equal(await d.dispatch(api, { ...event, senderId: "another" }, ctx, targets), undefined);
   assert.equal(await d.dispatch(api, { ...event, accountId: "different" }, ctx, targets), undefined);
   assert.equal(await d.dispatch(api, { ...event, messageId: "other" }, ctx, targets), undefined);
-  assert.equal(await d.dispatch(api, { ...event, isGroup: false }, ctx, targets), undefined);
+  assert.equal(await d.dispatch(api, { ...event, sessionKey: sessionKey + "-other" }, ctx, targets), undefined);
+  for (const nonGroupKey of ["agent:main:qqbot:direct:peer", "agent:main:qqbot:channel:room"]) {
+    assert.equal(await d.dispatch(api, { ...event, sessionKey: nonGroupKey }, { ...ctx, sessionKey: nonGroupKey }, targets), undefined);
+  }
   assert.equal(await d.dispatch(api, event, { ...ctx, channelId: "other" }, targets), undefined);
   assert.equal(await d.dispatch(api, event, ctx, []), undefined);
   assert.equal(await d.dispatch(api, event, { ...ctx, trigger: "heartbeat" }, targets), undefined);
@@ -65,6 +68,17 @@ test("only exact bound QQ group origins may dispatch and failed admissions can r
   assert.equal(await d.dispatch(api, event, ctx, targets), undefined);
   assert.equal(d.worker(requested), undefined);
   assert.deepEqual(await d.dispatch(api, event, ctx, targets), { handled: true });
+});
+
+test("an unlabeled QQ group still dispatches a shared link in the background", async () => {
+  const d = createVideoDispatch();
+  const content = "复制打开抖音 https://v.douyin.com/Abc123Xyz12/";
+  const links = [{ key: "trusted-share", source: { kind: "url", value: "https://v.douyin.com/Abc123Xyz12/" } }];
+  const api = { runtime: { subagent: { run: async request => {
+    assert.deepEqual(d.worker(request.sessionKey).targets, links);
+    return { runId: "worker-run" };
+  } } } };
+  assert.deepEqual(await d.dispatch(api, { ...event, isGroup: false, content }, ctx, links), { handled: true });
 });
 
 test("only the verified worker run can read evidence and all unrelated worker tools are blocked", async () => {
@@ -77,6 +91,9 @@ test("only the verified worker run can read evidence and all unrelated worker to
   await d.dispatch(api, event, ctx, targets);
   const worker = { sessionKey: admittedSession, runId: "worker-run" };
   assert.equal(d.guard(evidence, worker), undefined);
+  const nativeEvidence = { toolName: "openclawhoshino_video_evidence" };
+  assert.equal(d.guard(nativeEvidence, worker), undefined);
+  assert.equal(d.guard(nativeEvidence, ctx).block, true);
   assert.equal(d.guard(evidence, { ...worker, runId: "other" }).block, true);
   assert.equal(d.guard(evidence, ctx).block, true);
   assert.equal(d.guard({ toolName: "message" }, worker).block, true);

@@ -37,7 +37,7 @@ function resolveOrigin(event, ctx) {
 }
 
 // The host can load the hook and tool factory through separate module instances.
-const stateKey = Symbol.for("openclaw.hoshino-video-watch.state.v2");
+const stateKey = Symbol.for("openclaw.hoshino-video-watch.state.v3");
 const { bindings, automatic, background } = process[stateKey] ??= {
   bindings: createBindings({ resolveOrigin }),
   automatic: createAutomaticWatch(watchVideo),
