@@ -29,7 +29,7 @@ const sdk = registerHooks({ resolve(specifier, context, next) {
 let plugin;
 try { ({ default: plugin } = await import("../index.js")); } finally { sdk.deregister(); }
 
-function writeEvidence(output) {
+function writeEvidence(output, bilibiliComments) {
   mkdirSync(join(output, "frames"), { recursive: true });
   const frames = frameTimes.map((time_s, i) => {
     const path = `frames/${i + 1}.jpg`;
@@ -39,12 +39,13 @@ function writeEvidence(output) {
   writeFileSync(join(output, "evidence.json"), JSON.stringify({
     duration_s: 6, range_s: [1.5, 4.75], frames,
     audio_streams: [], subtitles: [], asr: { status: "not_requested", segments: [] },
+    bilibili_comments: bilibiliComments,
   }));
 }
 
 // Keep the real plugin hooks, routing, filesystem validation and result builder.
 // Every worker launch is intercepted, including any unexpected fallback.
-function mockWorkers(t, remoteFailure, douyinReply) {
+function mockWorkers(t, remoteFailure, douyinReply, bilibiliComments) {
   const calls = [];
   const stub = t.mock.method(childProcess, "spawn", (program, [scriptPath, ...args]) => {
     assert.equal(program, python);
@@ -58,7 +59,7 @@ function mockWorkers(t, remoteFailure, douyinReply) {
       if (script === "ssh_frames.py" && remoteFailure) {
         ({ receipt, code } = remoteFailure);
       } else if (script === "ssh_frames.py") {
-        writeEvidence(output);
+        writeEvidence(output, bilibiliComments);
         receipt = { status: "ok", route: "ssh_frames", part: 2 };
       } else if (script === "ssh_douyin.py" && douyinReply?.evidence) {
         assert.deepEqual(calls.slice(0, 2).map(call => call.script), ["acquire_video.py", "ssh_douyin.py"]);
@@ -208,6 +209,20 @@ test("the detached viewer can refine the time range without blocking the inbound
   const requested = calls.find(call => call.args.includes("--start")).args;
   assert.deepEqual(requested, [direct, "--output", requested[2], ...sampleArgs, "--ssh-config", sshConfig]);
   assertEvidence(result);
+});
+
+test("Bilibili returns a bounded comment sample alongside the frames", async t => {
+  mockWorkers(t, undefined, undefined, {
+    comments_status: "ok",
+    comments: [{ text: "这里换成了手绘镜头 https://example.invalid/", likes: 12, author: "private-identifier" }],
+  });
+  const result = await fromQQ(direct, ssh);
+  assertEvidence(result);
+  assert.equal(result.details.commentsStatus, "ok");
+  assert.equal(result.details.commentsCount, 1);
+  assert.match(result.content.at(-1).text, /^B 站第一页公开评论/u);
+  assert.match(result.content.at(-1).text, /"text":"这里换成了手绘镜头 \[链接\]","likes":12/u);
+  assert.doesNotMatch(JSON.stringify(result), /example\.invalid|private-identifier/u);
 });
 
 test("Douyin uses ordinary video evidence and starts the remote comments worker in parallel", async t => {

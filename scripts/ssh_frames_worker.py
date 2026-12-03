@@ -13,6 +13,7 @@ import time
 
 import acquire_video
 from bilibili_captions import read_captions
+from bilibili_comments import start_comments
 import inspect_video
 
 
@@ -62,6 +63,7 @@ def run(job, request):
         acquired = acquire_video.acquire(request["url"], downloaded)
         if acquired["platform"] != "bilibili":
             raise acquire_video.Unavailable("unsupported_url")
+        finish_comments = start_comments(acquired.get("bilibili_aid"))
         media = Path(acquired["media_path"])
         with redirect_stdout(io.StringIO()):
             inspect_video.inspect(Namespace(input=media, output=output, asr_model=None,
@@ -74,7 +76,8 @@ def run(job, request):
         evidence.update(route="ssh_frames", part=acquired["part"], bvid=acquired["bvid"],
                         source_bytes=media.stat().st_size, asr={"status": speech, "segments": []},
                         platform_subtitles=read_captions(acquired["subtitle_path"], acquired["subtitle_source"],
-                                                        start, end))
+                                                        start, end),
+                        bilibili_comments=finish_comments())
         manifest.write_text(json.dumps(evidence, allow_nan=False), encoding="utf-8")
     finally:
         if downloaded.is_dir():

@@ -112,12 +112,16 @@ def restrict_network():
     socket.getaddrinfo = public_resolution
 
 
-def resolve_short(url, site):
+def public_opener():
     class NoFollow(urllib.request.HTTPRedirectHandler):
         def redirect_request(self, *args):
             return None
 
-    opener = urllib.request.build_opener(urllib.request.ProxyHandler({}), NoFollow())
+    return urllib.request.build_opener(urllib.request.ProxyHandler({}), NoFollow())
+
+
+def resolve_short(url, site):
+    opener = public_opener()
     seen = {url}
     requested_part = parse_qs(urlsplit(url).query).get("p") if site == "bilibili" else None
     for _ in range(4):
@@ -246,6 +250,21 @@ def douyin_jingxuan(dl, request_class, video_id):
             "http_headers": {"User-Agent": DOUYIN_MOBILE_UA, "Referer": page}}
 
 
+def bilibili_archive_aid(archive_ids, part):
+    # yt-dlp carries the numeric aid from the same video metadata in its legacy
+    # download archive ID. Skip comments if that field is absent or ambiguous.
+    if not isinstance(archive_ids, list):
+        return None
+    aids = set()
+    for value in archive_ids:
+        if not isinstance(value, str):
+            continue
+        match = re.fullmatch(rf"bilibili ([1-9][0-9]{{0,18}})_part{part}", value)
+        if match and (aid := int(match[1])) < 1 << 63:
+            aids.add(aid)
+    return aids.pop() if len(aids) == 1 else None
+
+
 def fetch_video(url, site, folder):
     os.environ["YTDLP_NO_PLUGINS"] = "1"
     try:
@@ -321,7 +340,8 @@ def fetch_video(url, site, folder):
             if (identity is None or int(identity.group(2) or 1) != part
                     or requested_id.startswith("BV") and requested_id != identity.group(1)):
                 raise Unavailable("bilibili_part_mismatch")
-            source_identity = {"bvid": identity.group(1), "part": part}
+            source_identity = {"bvid": identity.group(1), "part": part,
+                               "bilibili_aid": bilibili_archive_aid(info.get("_old_archive_ids"), part)}
         formats = info.get("formats") or []
         for f in formats:
             # Raw extractor results sometimes omit the protocol for direct URLs.
@@ -506,6 +526,7 @@ def main():
     args = parser.parse_args()
     try:
         result = acquire(args.url, args.output)
+        result.pop("bilibili_aid", None)
     except Unavailable as exc:
         result = {"status": "unavailable", "reason": str(exc)}
     except OSError:
