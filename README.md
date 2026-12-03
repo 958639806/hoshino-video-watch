@@ -1,0 +1,102 @@
+# 星野看视频
+
+一个面向 QQ 群的 OpenClaw 插件。群友发来视频附件或支持的视频链接时，插件自动抽取带时间戳的实际画面，结合可获得的字幕和转写生成简短解读。单独发视频或链接即可触发，无需 @、关键词或提问。
+
+## 工作方式
+
+- QQ 入站事件提供当前消息的附件和链接。视频任务只读取绑定在这条消息上的来源。
+- 群聊完成任务登记后，取源、抽帧、转写和视觉分析在独立后台会话运行。解析完毕后，解读由 OpenClaw 送回来源会话。任务等待时间取决于视频可用性、后台负载与模型响应。
+- 模型收到实际 JPEG 和帧的播放时间。感兴趣的片段可以指定起止秒数和帧数复看。长视频使用间隔取样，快速变化可能需要缩小时段。
+- 支持平台和内嵌字幕，也可选用本地 faster-whisper 转写。无法获取媒体时，插件会报告读取状态。
+
+## 支持的来源
+
+| 来源 | 获取方式 |
+| --- | --- |
+| QQ 视频附件 | 宿主读取 QQ 适配器提供的本地附件，通过 FFprobe 和 FFmpeg 检测、解码。 |
+| 哔哩哔哩、b23 短链 | 默认使用通用下载。可将公开链接交给自建 SSH 节点取源、抽帧，支持链接里的分 P。 |
+| YouTube、Vimeo、抖音、TikTok、Wikimedia Commons | 使用公开链接获取媒体和平台提供的可用字幕。 |
+
+平台支持范围以 [`scripts/platforms.json`](scripts/platforms.json) 为准。登录、DRM、仅 HLS 或其他播放限制可能导致链接无法读取。
+
+## 安装
+
+准备 OpenClaw 2026.9.8 或更新版本、已启用的 QQ 频道、能读取图片工具结果的视觉模型、Node.js 24、Python 3.10+、FFmpeg 5.1+ 与 FFprobe。FFmpeg 和 FFprobe 可从 `PATH` 查找，也可通过 `FFMPEG` 和 `FFPROBE` 指定。
+
+在仓库根目录运行下列命令。示例使用类 Unix shell。
+
+```sh
+python3 -m venv .venv
+.venv/bin/python -m pip install yt-dlp
+openclaw plugins install --link .
+```
+
+将下列入口合并到 OpenClaw 配置，并把解释器路径换成 Gateway 所在机器的实际路径。若已有 `plugins.allow`，将 `hoshino-video-watch` 加入现有列表。
+
+```json
+{
+  "plugins": {
+    "entries": {
+      "hoshino-video-watch": {
+        "enabled": true,
+        "hooks": { "allowConversationAccess": true },
+        "config": {
+          "pythonPath": "/path/to/hoshino-video-watch/.venv/bin/python",
+          "biliMode": "direct"
+        }
+      }
+    }
+  }
+}
+```
+
+QQ 频道须把未 @ 的群消息交给 Gateway。按需在相应群组配置 `requireMention: false`。安装后可通过 CLI 检查工具及钩子注册情况。有关配置生效方式，见 [OpenClaw 插件文档](https://docs.openclaw.ai/plugins/manage-plugins)。
+
+```sh
+openclaw plugins inspect hoshino-video-watch --runtime
+```
+
+### 本地语音转写
+
+在插件使用的 Python 环境安装 `faster-whisper`，再将插件配置 `asrModel` 设为已有模型目录的绝对路径。单次识别至多 15 分钟。
+
+### 自建 SSH 抽帧节点
+
+如果 B 站视频适合在另一台机器取源，可将 `biliMode` 改为 `ssh-frames`，在插件使用的 Python 环境安装 `paramiko>=3.3`，再把 `sshConfigPath` 指向私有配置文件。节点运行公开仓库中的同版本 worker，按请求返回带时间戳的图片、可用的字幕，以及启用本地转写时所选时段的单声道音频。完整视频在节点的临时目录内处理。SSH 配置建议使用专用密钥、核验主机公钥，并将公钥限制为 worker 命令。
+
+在支持 OpenSSH 的 Linux 节点部署同一版本源码，准备 Python 3.10+、`yt-dlp`、FFmpeg 和 FFprobe。Gateway 只提交抽帧请求，worker 由节点管理员安装。
+
+在节点服务账号的 `authorized_keys` 中，给这把专用公钥加上以下限制。将命令中的解释器和脚本路径改成节点上的实际绝对路径，再填入专用公钥。
+
+```text
+restrict,command="/opt/video-watch/.venv/bin/python -B /opt/video-watch/scripts/ssh_channel.py" ssh-ed25519 <专用公钥>
+```
+
+在 Gateway 上创建只对服务账号可读的私有 JSON。将该文件的绝对路径填到插件的 `sshConfigPath`。
+
+```json
+{
+  "host": "video-worker.example.invalid",
+  "username": "video-watch",
+  "port": 22,
+  "known_hosts": "/path/to/private/known_hosts",
+  "identity_file": "/path/to/private/video_worker_ed25519"
+}
+```
+
+`known_hosts` 应来自已核验的节点主机公钥。`identity_file` 指向 Gateway 上的专用私钥文件。
+
+节点部署及配置详见 [接入说明](references/integration.md)。
+
+## 测试
+
+```sh
+node --test tests/*.test.mjs
+python3 -B -m unittest discover -s tests
+```
+
+媒体测试需要本机可访问 FFmpeg 和 FFprobe。语音测试需要已有模型，可通过 `HOSHINO_WATCH_PYTHON` 和 `HOSHINO_WATCH_ASR_MODEL` 提供解释器和模型目录。测试使用本地夹具和模拟的 QQ 入站事件。
+
+## 许可
+
+MIT。设计参考了 [dsh-bili-eyes](https://github.com/QiuYeDx/dsh-bili-eyes) 与 [video-watch-plus](https://github.com/xinhailaopo/video-watch-plus)。

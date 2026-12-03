@@ -1,0 +1,15 @@
+{
+  "platforms": [
+    {"id":"bilibili","hosts":["bilibili.com","www.bilibili.com","m.bilibili.com"],"path_pattern":"/video/(?:BV[0-9A-Za-z]{10}|av[0-9]{1,20})/?"},
+    {"id":"bilibili","hosts":["b23.tv"],"path_pattern":"/[A-Za-z0-9_-]{2,32}/?"},
+    {"id":"youtube","hosts":["youtube.com","www.youtube.com","m.youtube.com"],"path_pattern":"/(?:watch|shorts/[A-Za-z0-9_-]{11}/?)"},
+    {"id":"youtube","hosts":["youtu.be"],"path_pattern":"/[A-Za-z0-9_-]{11}/?"},
+    {"id":"vimeo","hosts":["vimeo.com","www.vimeo.com"],"path_pattern":"/[0-9]{1,16}/?"},
+    {"id":"wikimedia","hosts":["commons.wikimedia.org"],"path_pattern":"/wiki/File:[^/?#]{1,512}\\.(?:webm|ogv|mp4|mov)"},
+    {"id":"douyin","hosts":["douyin.com","www.douyin.com"],"path_pattern":"/video/[0-9]{8,24}/?"},
+    {"id":"douyin","hosts":["v.douyin.com"],"path_pattern":"/[A-Za-z0-9_-]{2,40}/?"},
+    {"id":"douyin","hosts":["iesdouyin.com","www.iesdouyin.com"],"path_pattern":"/share/video/[0-9]{8,24}/?"},
+    {"id":"tiktok","hosts":["tiktok.com","www.tiktok.com"],"path_pattern":"/@[A-Za-z0-9._-]{1,50}/video/[0-9]{8,24}/?"},
+    {"id":"tiktok","hosts":["vm.tiktok.com","vt.tiktok.com"],"path_pattern":"/[A-Za-z0-9_-]{2,40}/?"}
+  ]
+}

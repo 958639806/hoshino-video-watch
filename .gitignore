@@ -1,0 +1,10 @@
+__pycache__/
+node_modules/
+.venv/
+.env
+.env.*
+*.pem
+*.key
+*.tgz
+verification/
+ssh-config.json

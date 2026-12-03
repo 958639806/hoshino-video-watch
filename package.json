@@ -1,0 +1,25 @@
+{
+  "name": "openclaw-plugin-hoshino-video-watch",
+  "version": "0.1.4",
+  "private": true,
+  "license": "MIT",
+  "repository": "github:958639806/hoshino-video-watch",
+  "description": "OpenClaw plugin for timestamped video evidence and background viewing in QQ groups.",
+  "type": "module",
+  "engines": { "node": ">=24" },
+  "scripts": { "test": "node --test tests/*.test.mjs" },
+  "files": [
+    "index.js",
+    "automatic.js",
+    "background-dispatch.js",
+    "binding.js",
+    "watch.js",
+    "openclaw.plugin.json",
+    "SKILL.md",
+    "references/",
+    "scripts/*.py",
+    "scripts/*.json"
+  ],
+  "peerDependencies": { "openclaw": ">=2026.9.8" },
+  "openclaw": { "extensions": ["./index.js"] }
+}
