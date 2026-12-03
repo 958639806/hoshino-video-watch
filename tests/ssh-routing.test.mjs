@@ -22,8 +22,12 @@ const frameTimes = [1.5, 3, 4.5];
 const jpeg = "/9j/4AAQSkZJRgABAgAAAQABAAD//gAPTGF2YzYzLjEuMTAyAP/bAEMACAQEBAQEBQUFBQUFBgYGBgYGBgYGBgYGBgcHBwgICAcHBwYGBwcICAgICQkJCAgICAkJCgoKDAwLCw4ODhERFP/EAEsAAQEAAAAAAAAAAAAAAAAAAAAIAQEAAAAAAAAAAAAAAAAAAAAAEAEAAAAAAAAAAAAAAAAAAAAAEQEAAAAAAAAAAAAAAAAAAAAA/8AAEQgAAgACAwEiAAIRAAMRAP/aAAwDAQACEQMRAD8An8AH/9k=";
 
 const sdk = registerHooks({ resolve(specifier, context, next) {
-  if (specifier !== "openclaw/plugin-sdk/tool-plugin") return next(specifier, context);
-  const shim = "export function defineToolPlugin(d) { return { register(api) { api.tools = d.tools(x => x); } }; }";
+  const shims = {
+    "openclaw/plugin-sdk/tool-plugin": "export function defineToolPlugin(d) { return { register(api) { api.tools = d.tools(x => x); } }; }",
+    "openclaw/plugin-sdk/webhook-request-guards": "export const runDetachedWebhookWork = work => Promise.resolve().then(work);",
+  };
+  const shim = shims[specifier];
+  if (!shim) return next(specifier, context);
   return { url: `data:text/javascript,${encodeURIComponent(shim)}`, shortCircuit: true };
 } });
 let plugin;

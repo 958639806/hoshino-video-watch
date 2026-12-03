@@ -1,4 +1,5 @@
 import { defineToolPlugin } from "openclaw/plugin-sdk/tool-plugin";
+import { runDetachedWebhookWork } from "openclaw/plugin-sdk/webhook-request-guards";
 import { createAutomaticWatch } from "./automatic.js";
 import { createVideoDispatch } from "./background-dispatch.js";
 import { createBindings, validateOptions } from "./binding.js";
@@ -7,7 +8,7 @@ import { watchVideo } from "./watch.js";
 const name = "hoshino_watch_video";
 const evidenceTool = "hoshino_video_evidence";
 const description = "读取当前 QQ 消息的视频附件或平台视频，返回带时间的实际画面和可获取的字幕或语音转写。";
-const evidenceDescription = "读取本次后台观看任务的实际画面、带时间戳的字幕，以及可获取的抖音公开评论样本。";
+const evidenceDescription = "读取本次后台观看任务的实际画面、带时间戳的字幕，以及可获取的公开评论样本。";
 const parameters = {
   type: "object",
   additionalProperties: false,
@@ -39,11 +40,11 @@ function resolveOrigin(event, ctx) {
 }
 
 // The host can load the hook and tool factory through separate module instances.
-const stateKey = Symbol.for("openclaw.hoshino-video-watch.state.v4");
+const stateKey = Symbol.for("openclaw.hoshino-video-watch.state.v6");
 const { bindings, automatic, background } = process[stateKey] ??= {
   bindings: createBindings({ resolveOrigin }),
   automatic: createAutomaticWatch(watchVideo),
-  background: createVideoDispatch(),
+  background: createVideoDispatch({ detach: runDetachedWebhookWork }),
 };
 
 const pendingResult = (busy = false) => ({
@@ -103,6 +104,7 @@ const entry = defineToolPlugin({
           const result = prepared ?? await watchVideo(target.source, options, config, signal);
           signal?.throwIfAborted();
           toolContext.assertInvocationCurrent?.();
+          background.noteEvidence(toolContext.sessionKey, worker, result?.details);
           return result;
         },
       };

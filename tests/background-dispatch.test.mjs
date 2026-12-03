@@ -1,9 +1,10 @@
 import assert from "node:assert/strict";
 import test from "node:test";
+import { setImmediate as nextTick } from "node:timers/promises";
 import { createVideoDispatch } from "../background-dispatch.js";
 
 const sessionKey = "agent:main:qqbot:group:sample-group";
-const ctx = { sessionKey, channelId: "qqbot", accountId: "account", senderId: "sender", messageId: "msg-01" };
+const ctx = { sessionKey, channelId: "qqbot", conversationId: "group:Sample-Group", accountId: "account", senderId: "sender", messageId: "msg-01" };
 const event = { sessionKey, channel: "qqbot", isGroup: true, senderId: "sender", messageId: "msg-01", content: "" };
 const targets = [{ key: "trusted-origin", source: { kind: "file", value: "/var/qq/original.mp4" } }];
 const evidence = { toolName: "openclaw__hoshino_video_evidence" };
@@ -36,7 +37,7 @@ test("concurrent duplicate deliveries share one admission and completed deliveri
   } } } };
   const first = d.dispatch(api, event, ctx, targets);
   const retry = d.dispatch(api, event, ctx, targets);
-  await Promise.resolve();
+  await nextTick();
   assert.equal(calls, 1);
   unblock({ runId: "worker-run" });
   assert.deepEqual(await Promise.all([first, retry]), [{ handled: true }, { handled: true }]);
@@ -104,4 +105,139 @@ test("only the verified worker run can read evidence and all unrelated worker to
   at = 16 * 60_000;
   assert.equal(d.worker(admittedSession), undefined);
   assert.equal(d.guard(evidence, worker).block, true);
+});
+
+function passiveRuntime({ wait, send, now = () => 225_000 }) {
+  let completion;
+  const runs = [];
+  const warnings = [];
+  const d = createVideoDispatch({ now, detach: work => (completion = Promise.resolve().then(work)) });
+  const api = { logger: { warn: message => warnings.push(message) }, runtime: {
+    channel: { outbound: { loadAdapter: async channel => {
+      assert.equal(channel, "qqbot");
+      return { bindPassiveText: origin => result => send({ ...origin, ...result }) };
+    } } },
+    subagent: { run: async request => {
+      assert.equal("completionDelivery" in request, false);
+      assert.equal(request.deliver, false);
+      assert.equal(request.lane, "subagent");
+      runs.push(request);
+      return { sessionKey: request.sessionKey, runId: request.sessionKey };
+    }, waitForRun: wait },
+  } };
+  return { api, d, runs, warnings, completed: () => completion };
+}
+
+test("video analysis and its outbound send never hold the dispatch hook", async () => {
+  const jobs = new Map();
+  const sendStarted = Promise.withResolvers();
+  const qqResponse = Promise.withResolvers();
+  const { api, d, runs, completed } = passiveRuntime({
+    wait: ({ runId, timeoutMs }) => {
+      assert.equal(timeoutMs, 217_000);
+      const job = Promise.withResolvers();
+      jobs.set(runId, job);
+      return job.promise;
+    },
+    send: input => {
+      sendStarted.resolve(input);
+      return qqResponse.promise;
+    },
+  });
+  const sharing = { ...event, timestamp: 222_000, replyToId: "quoted-older-message" };
+  assert.deepEqual(await d.dispatch(api, sharing, { ...ctx, replyToId: sharing.replyToId }, targets), { handled: true });
+  const [{ sessionKey: key, idempotencyKey }] = runs;
+  assert.ok(jobs.has(key));
+  const chat = { ...event, content: "普通聊天", messageId: "ordinary-01" };
+  const chatCtx = { ...ctx, messageId: chat.messageId };
+  assert.equal(await d.dispatch(api, chat, chatCtx, []), undefined);
+  assert.deepEqual(await d.dispatch(api, sharing, ctx, targets), { handled: true });
+  assert.equal(runs.length, 1);
+
+  const worker = d.worker(key);
+  d.noteEvidence(key, worker, { status: "frames_returned" });
+  d.finish({}, { sessionKey: key, runId: key });
+  assert.equal(d.worker(key), worker);
+  jobs.get(key).resolve({ runId: key, status: "ok", terminalReply: { disposition: "visible", text: "00:03 画面出现兑换按钮。" } });
+  assert.deepEqual(await sendStarted.promise, {
+    to: "qqbot:group:Sample-Group", accountId: "account", replyToId: "msg-01",
+    receivedAt: 222_000, operationId: idempotencyKey, text: "00:03 画面出现兑换按钮。",
+  });
+  assert.equal(await d.dispatch(api, chat, chatCtx, []), undefined);
+  qqResponse.resolve({ sendState: "confirmed", messageId: "qq-ack" });
+  await completed();
+  assert.equal(d.worker(key), undefined);
+  assert.deepEqual(await d.dispatch(api, sharing, ctx, targets), { handled: true });
+  assert.equal(runs.length, 1);
+});
+
+test("exact passive delivery does not substitute a different conversation or expired request", async () => {
+  const { api, d, runs } = passiveRuntime({
+    wait: () => assert.fail("must not wait"),
+    send: () => assert.fail("must not send"),
+  });
+  for (const conversationId of [undefined, "group:another-group", "qqbot:group:Sample-Group", "Group:Sample-Group"]) {
+    assert.equal(await d.dispatch(api, event, { ...ctx, conversationId }, targets), undefined);
+  }
+  assert.equal(await d.dispatch(api, { ...event, timestamp: 1 }, ctx, targets), undefined);
+  assert.equal(runs.length, 0);
+});
+
+test("a missing, rejected, or uncertain acknowledgement never triggers another send", async () => {
+  for (const receipt of [undefined, { sendState: "not-sent" }, { sendState: "uncertain" }, { sendState: "confirmed" }]) {
+    let calls = 0;
+    const { api, d, runs, warnings, completed } = passiveRuntime({
+      wait: async ({ runId }) => ({
+        runId, status: "ok", terminalReply: { disposition: "visible", text: "看到了标题，场景应当是……" },
+      }),
+      send: async ({ text }) => {
+        calls++;
+        assert.match(text, /未能读取视频画面/u);
+        assert.doesNotMatch(text, /应当/u);
+        return receipt;
+      },
+    });
+    await d.dispatch(api, event, ctx, targets);
+    await completed();
+    d.finish({}, { sessionKey: runs[0].sessionKey, runId: runs[0].sessionKey });
+    assert.deepEqual(await d.dispatch(api, event, ctx, targets), { handled: true });
+    assert.equal(calls, 1);
+    assert.equal(warnings.length, 1);
+  }
+});
+
+test("ignores foreign and silent terminal outputs", async () => {
+  for (const result of [
+    { runId: "foreign-run", status: "ok", terminalReply: { disposition: "visible", text: "another run" } },
+    { status: "ok", terminalReply: { disposition: "silent" } },
+  ]) {
+    const { api, d, completed } = passiveRuntime({
+      wait: async ({ runId }) => ({ runId, ...result }),
+      send: () => assert.fail("must not send"),
+    });
+    await d.dispatch(api, event, ctx, targets);
+    await completed();
+  }
+});
+
+test("reports analysis timeout once, with time remaining to receive a QQ acknowledgement", async () => {
+  let at = 100_000;
+  const sent = [];
+  const { api, d, completed } = passiveRuntime({
+    now: () => at,
+    wait: async ({ runId, timeoutMs }) => {
+      assert.equal(timeoutMs, 220_000);
+      at += timeoutMs;
+      return { runId, status: "timeout" };
+    },
+    send: async input => {
+      sent.push(input);
+      return { sendState: "confirmed", messageId: "qq-ack" };
+    },
+  });
+  await d.dispatch(api, event, ctx, targets);
+  await completed();
+  assert.equal(sent.length, 1);
+  assert.match(sent[0].text, /等得太久/u);
+  assert.equal(at - sent[0].receivedAt, 220_000);
 });

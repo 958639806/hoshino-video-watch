@@ -169,6 +169,9 @@ test("OpenClaw registration passes the verified source and preserves native imag
     if (specifier === "openclaw/plugin-sdk/tool-plugin") return asModule(
       "export function defineToolPlugin(d) {return {register(api){api.tool = d.tools(x => x)[0]}}}",
     );
+    if (specifier === "openclaw/plugin-sdk/webhook-request-guards") return asModule(
+      "export const runDetachedWebhookWork = work => Promise.resolve().then(work);",
+    );
     if (specifier === "./watch.js" && context.parentURL.endsWith("/hoshino-video-watch/index.js")) {
       return asModule(`export async function watchVideo(source, options, config, signal) {
         signal.throwIfAborted();
