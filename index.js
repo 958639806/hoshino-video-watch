@@ -7,6 +7,7 @@ import { watchVideo } from "./watch.js";
 const name = "hoshino_watch_video";
 const evidenceTool = "hoshino_video_evidence";
 const description = "读取当前 QQ 消息的视频附件或平台视频，返回带时间的实际画面和可获取的字幕或语音转写。";
+const evidenceDescription = "读取本次后台观看任务的实际画面、带时间戳的字幕，以及可获取的抖音公开评论样本。";
 const parameters = {
   type: "object",
   additionalProperties: false,
@@ -23,6 +24,7 @@ const configSchema = {
     pythonPath: { type: "string", minLength: 1 },
     asrModel: { type: "string", minLength: 1 },
     sshConfigPath: { type: "string", minLength: 1 },
+    douyinSshConfigPath: { type: "string", minLength: 1 },
     biliMode: { type: "string", enum: ["direct", "ssh-frames"] },
   },
 };
@@ -37,7 +39,7 @@ function resolveOrigin(event, ctx) {
 }
 
 // The host can load the hook and tool factory through separate module instances.
-const stateKey = Symbol.for("openclaw.hoshino-video-watch.state.v3");
+const stateKey = Symbol.for("openclaw.hoshino-video-watch.state.v4");
 const { bindings, automatic, background } = process[stateKey] ??= {
   bindings: createBindings({ resolveOrigin }),
   automatic: createAutomaticWatch(watchVideo),
@@ -78,14 +80,14 @@ const entry = defineToolPlugin({
       };
     },
   }), tool({
-    name: evidenceTool, label: "视频画面证据", description: "读取本次后台观看任务的实际帧和带时间戳的字幕。",
+    name: evidenceTool, label: "视频画面证据", description: evidenceDescription,
     parameters,
     factory: ({ api, toolContext }) => {
       const worker = background.worker(toolContext.sessionKey);
       if (toolContext.sandboxed || !worker) return null;
       let reads = 0;
       return {
-        name: evidenceTool, label: "视频画面证据", description: "读取本次后台观看任务的实际帧和带时间戳的字幕。",
+        name: evidenceTool, label: "视频画面证据", description: evidenceDescription,
         parameters,
         async execute(_callId, args, signal) {
           signal?.throwIfAborted();

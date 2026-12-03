@@ -28,6 +28,71 @@ SSH 命令仅接受 `hoshino-watch-frames-v1` 形式的请求。服务接收公�
   --start 2 --end 4 --frames 6
 ```
 
+## 可选的抖音浏览器节点
+
+浏览器节点使用 Linux、OpenSSH、Python 3.10+ 和可以打开抖音网页的 Chrome 或 Chromium。节点和 Gateway 使用同一发行版本。用专用系统用户运行浏览器及 worker，在节点源码目录安装浏览器取证依赖。
+
+```sh
+python3 -m venv .venv
+.venv/bin/python -m pip install playwright Pillow
+```
+
+在节点专用用户的图形会话中启动浏览器。以下示例使用 Google Chrome 的可执行名称。`$HOME` 是该专用用户的目录。
+
+```sh
+umask 077
+profile="${XDG_STATE_HOME:-$HOME/.local/state}/hoshino-video-watch/chrome"
+install -d -m 0700 "$profile"
+google-chrome --user-data-dir="$profile" \
+  --remote-debugging-address=127.0.0.1 --remote-debugging-port=19229 \
+  --no-first-run 'https://www.douyin.com/'
+```
+
+保持专用浏览器进程运行，并在节点上检查调试端口只监听回环地址。Chrome 使用独立配置目录保存抖音的登录状态。站点要求登录时，管理员用节点的图形会话或受保护的远程桌面完成登录。登录过期后可在同一浏览器重新登录。把调试端口留在节点本机，日常的 SSH 取证密钥只授予 worker 命令。参见 [Chrome 调试端口](https://developer.chrome.com/blog/remote-debugging-port?hl=zh-cn)和 [Playwright CDP](https://playwright.dev/python/docs/api/class-browsertype#browser-type-connect-over-cdp)。
+
+如果节点已有仅监听 `127.0.0.1:6080` 的 noVNC，可用管理员 SSH 账号临时把它转发到自己的电脑，再用本机浏览器打开 `http://127.0.0.1:6080/vnc.html` 扫码。按实际环境替换端口和主机名，完成后关闭隧道。
+
+```sh
+ssh -N -L 127.0.0.1:6080:127.0.0.1:6080 operator@douyin-worker.example.invalid
+```
+
+将 Gateway 的专用公钥放入节点专用用户的 `authorized_keys`，加上 `restrict` 和固定命令。以下路径是部署示例，需替换为节点上解释器和脚本的实际绝对路径。节点的解释器应能导入 `playwright` 和 `PIL`。
+
+```text
+restrict,command="/usr/bin/timeout -k 5s 70s /opt/video-watch/.venv/bin/python -B /opt/video-watch/scripts/ssh_douyin_worker.py" ssh-ed25519 <抖音取证专用公钥>
+```
+
+节点执行 `hoshino-watch-douyin-v1` 请求，并用同一个浏览器进程逐个处理每次分享。任务另开页面读取并在结束后关闭。SSH 只回传证据清单和图文 JPEG。浏览器配置、登录凭证和调试连接留在节点。
+
+在 Gateway 的 Python 环境安装 `paramiko>=3.3`。创建权限为 `0600` 的抖音专用 SSH JSON，并把它的绝对路径填到插件配置 `douyinSshConfigPath`。下例中的主机公钥记录应事先核验，SSH 私钥留在 Gateway。
+
+```json
+{
+  "host": "douyin-worker.example.invalid",
+  "username": "video-watch",
+  "port": 22,
+  "known_hosts": "/path/to/private/known_hosts",
+  "identity_file": "/path/to/private/douyin_worker_ed25519"
+}
+```
+
+将下列字段合并到 Gateway 已有的 `plugins.entries.hoshino-video-watch.config`，并保留已有的解释器及 B 站设置。
+
+```json
+{
+  "douyinSshConfigPath": "/path/to/private/douyin-ssh.json"
+}
+```
+
+可在 Gateway 上指定一个公开抖音链接和一个尚未创建的输出目录，单独检查 SSH 链路。示例里的配置路径需替换为实际文件，输出目录的上级目录应已存在。
+
+```sh
+.venv/bin/python scripts/ssh_douyin.py "$DOUYIN_URL" \
+  --ssh-config /path/to/private/douyin-ssh.json --output /path/to/new-evidence
+```
+
+检查 `evidence.json` 中的 `comments_status`、`comments` 和 `items`。可读评论是第一页样本，只包含正文和可读到的点赞数。图文图片使用原始序号，个别图片获取失败时可能缺页。评论区为空、需要登录、访问受限和读取失败各有独立状态。普通视频画面和音轨继续走通用取源，按时间范围复看时仅重复视频取证。
+
 ## 本地输出检查
 
 ```sh

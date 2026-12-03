@@ -2,7 +2,7 @@
   "id": "hoshino-video-watch",
   "name": "星野看视频",
   "description": "读取当前 QQ 消息内的视频，结合带时间的画面与字幕或转写回答群友。",
-  "version": "0.1.5",
+  "version": "0.1.7",
   "activation": { "onStartup": true },
   "skills": ["."],
   "contracts": { "tools": ["hoshino_watch_video", "hoshino_video_evidence"] },
@@ -13,6 +13,7 @@
       "pythonPath": { "type": "string", "minLength": 1 },
       "asrModel": { "type": "string", "minLength": 1 },
       "sshConfigPath": { "type": "string", "minLength": 1 },
+      "douyinSshConfigPath": { "type": "string", "minLength": 1 },
       "biliMode": { "type": "string", "enum": ["direct", "ssh-frames"] }
     }
   }

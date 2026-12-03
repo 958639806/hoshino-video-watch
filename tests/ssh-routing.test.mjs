@@ -11,6 +11,8 @@ import test from "node:test";
 const direct = "https://www.bilibili.com/video/BV1xx411c7mD?p=2";
 const short = "https://b23.tv/fixture";
 const youtube = "https://www.youtube.com/watch?v=dQw4w9WgXcQ";
+const douyin = "https://v.douyin.com/Abc123Xyz12/";
+const douyinConfig = "test-douyin.json";
 const attachment = join(tmpdir(), "fixture-video.mp4");
 const python = "offline-test-python";
 const sshConfig = "test-ssh.json";
@@ -42,7 +44,7 @@ function writeEvidence(output) {
 
 // Keep the real plugin hooks, routing, filesystem validation and result builder.
 // Every worker launch is intercepted, including any unexpected fallback.
-function mockWorkers(t, remoteFailure) {
+function mockWorkers(t, remoteFailure, douyinReply) {
   const calls = [];
   const stub = t.mock.method(childProcess, "spawn", (program, [scriptPath, ...args]) => {
     assert.equal(program, python);
@@ -58,6 +60,17 @@ function mockWorkers(t, remoteFailure) {
       } else if (script === "ssh_frames.py") {
         writeEvidence(output);
         receipt = { status: "ok", route: "ssh_frames", part: 2 };
+      } else if (script === "ssh_douyin.py" && douyinReply?.evidence) {
+        assert.deepEqual(calls.slice(0, 2).map(call => call.script), ["acquire_video.py", "ssh_douyin.py"]);
+        mkdirSync(output);
+        for (const name of douyinReply.gallery ?? []) {
+          writeFileSync(join(output, name), Buffer.from(jpeg, "base64"));
+        }
+        writeFileSync(join(output, "evidence.json"), JSON.stringify(douyinReply.evidence));
+        receipt = { status: "ok", route: "ssh_douyin" };
+      } else if (script === "acquire_video.py" && douyinReply?.acquireReason) {
+        code = 1;
+        receipt = { status: "unavailable", reason: douyinReply.acquireReason };
       } else if (script === "acquire_video.py") {
         mkdirSync(output);
         const media_path = join(output, "fixture.mp4");
@@ -195,4 +208,90 @@ test("the detached viewer can refine the time range without blocking the inbound
   const requested = calls.find(call => call.args.includes("--start")).args;
   assert.deepEqual(requested, [direct, "--output", requested[2], ...sampleArgs, "--ssh-config", sshConfig]);
   assertEvidence(result);
+});
+
+test("Douyin uses ordinary video evidence and starts the remote comments worker in parallel", async t => {
+  const calls = mockWorkers(t, undefined, {
+    evidence: { status: "ok", media_kind: "video", comments_status: "ok", items: [],
+      comments: [{ text: "第一段剪得很紧凑 https://example.invalid/click", likes: 5, author: "private-identifier" }] },
+  });
+  const result = await fromQQ(douyin, { douyinSshConfigPath: douyinConfig });
+  assert.deepEqual(calls.map(call => call.script), ["acquire_video.py", "ssh_douyin.py", "inspect_video.py"]);
+  const args = calls[1].args;
+  assert.deepEqual(args, [douyin, "--output", args[2], "--ssh-config", douyinConfig]);
+  assertEvidence(result);
+  assert.equal(result.details.commentsStatus, "ok");
+  assert.equal(result.details.commentsCount, 1);
+  assert.match(result.content.at(-1).text, /"text":"第一段剪得很紧凑 \[链接\]","likes":5/u);
+  assert.doesNotMatch(JSON.stringify(result), /example\.invalid|private-identifier|test-douyin/u);
+});
+
+test("Douyin note returns real images and login status when ordinary video acquisition has no media", async t => {
+  const calls = mockWorkers(t, undefined, {
+    acquireReason: "douyin_note_unavailable",
+    gallery: ["item-01.jpg", "item-03.jpg"],
+    evidence: { status: "partial", media_kind: "carousel", comments_status: "login_required", comments: [],
+      items: [
+        { kind: "image", index: 1, path: "item-01.jpg" },
+        { kind: "image", index: 3, path: "item-03.jpg" },
+        { kind: "image", index: 1, path: "item-01.jpg" },
+        { kind: "image", index: 4, path: "item-03.jpg" },
+      ] },
+  });
+  const result = await fromQQ(douyin, { douyinSshConfigPath: douyinConfig });
+  assert.deepEqual(calls.map(call => call.script), ["acquire_video.py", "ssh_douyin.py"]);
+  assert.deepEqual(result.details, { status: "carousel_returned", imageCount: 2, commentsStatus: "login_required",
+    commentsCount: 0 });
+  assert.deepEqual(result.content.filter(part => part.type === "image"),
+    Array.from({ length: 2 }, () => ({ type: "image", mimeType: "image/jpeg", data: jpeg })));
+  assert.deepEqual(result.content.filter(part => part.text?.startsWith("抖音图文 ·")).map(part => part.text),
+    ["抖音图文 · 第 1 张", "抖音图文 · 第 3 张"]);
+  assert.match(result.content.at(-1).text, /需要登录/u);
+});
+
+test("an unavailable remote comments worker preserves successful Douyin video", async t => {
+  const calls = mockWorkers(t);
+  const result = await fromQQ(douyin, { douyinSshConfigPath: douyinConfig });
+  assert.deepEqual(calls.map(call => call.script), ["acquire_video.py", "ssh_douyin.py", "inspect_video.py"]);
+  assertEvidence(result);
+  assert.equal(result.details.commentsStatus, "unavailable");
+  assert.match(result.content.at(-1).text, /未能读取/u);
+});
+
+test("Douyin distinguishes an empty comment section from unavailable comments", async t => {
+  mockWorkers(t, undefined, {
+    evidence: { status: "ok", media_kind: "video", comments_status: "empty", comments: [], items: [] },
+  });
+  const result = await fromQQ(douyin, { douyinSshConfigPath: douyinConfig });
+  assertEvidence(result);
+  assert.equal(result.details.commentsStatus, "empty");
+  assert.match(result.content.at(-1).text, /没有返回评论/u);
+});
+
+test("Douyin labels comments as partial evidence when the video itself is unavailable", async t => {
+  mockWorkers(t, undefined, {
+    acquireReason: "douyin_access_required",
+    evidence: { status: "partial", media_kind: "video", comments_status: "ok",
+      comments: [{ text: "想知道背景音乐是什么" }], items: [] },
+  });
+  const result = await fromQQ(douyin, { douyinSshConfigPath: douyinConfig });
+  assert.deepEqual(result.details, { status: "comments_returned", commentsStatus: "ok", commentsCount: 1 });
+  assert.ok(result.content.every(part => part.type === "text"));
+  assert.match(result.content[0].text, /没有.*可播放的视频/u);
+  assert.match(result.content.at(-1).text, /想知道背景音乐是什么/u);
+});
+
+test("the Douyin remote worker is opt-in and source revisits do not start it twice", async t => {
+  const calls = mockWorkers(t, undefined, {
+    evidence: { status: "ok", media_kind: "video", comments_status: "empty", comments: [], items: [] },
+  });
+  const direct = await fromQQ(douyin);
+  assertEvidence(direct);
+  assert.equal(direct.details.commentsStatus, undefined);
+  assert.deepEqual(calls.map(call => call.script), ["acquire_video.py", "inspect_video.py"]);
+  calls.length = 0;
+  const revisit = await fromQQ(douyin, { douyinSshConfigPath: douyinConfig }, sample);
+  assertEvidence(revisit);
+  assert.equal(revisit.details.commentsStatus, undefined);
+  assert.equal(calls.filter(call => call.script === "ssh_douyin.py").length, 1);
 });

@@ -4,7 +4,7 @@ const queueLifetime = 2 * 60_000;
 const workerLifetime = 11 * 60_000;
 const resultLifetime = 2 * 60_000;
 const recentLifetime = 30 * 60_000;
-const configFields = ["pythonPath", "asrModel", "sshConfigPath", "biliMode"];
+const configFields = ["pythonPath", "asrModel", "sshConfigPath", "douyinSshConfigPath", "biliMode"];
 
 export function createAutomaticWatch(watchVideo, { now = Date.now } = {}) {
   const jobs = new Map();
