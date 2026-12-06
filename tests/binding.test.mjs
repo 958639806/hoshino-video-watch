@@ -42,6 +42,21 @@ test("the original platform URL comes only from the bound QQ receipt", () => {
   ]) blocked(b.bind({ ...tool, currentUserMessage: link }, wrong));
 });
 
+test("12.3 requester binds the exact inbound run without a sourceMessageId", () => {
+  const b = createBindings();
+  const requester = { channel: "qqbot", accountId: "account", senderId: "sender" };
+  const current = { ...ctx, requester };
+  b.receive({ content: link, sessionKey: session }, { ...current, messageId: "message-a" });
+  assert.equal(b.bind(tool, current), undefined);
+  assert.equal(b.take("tool", {}, current).target.source.value, link);
+  for (const altered of [
+    { runId: "next" }, { trigger: "memory" }, { sessionKey: session + "-other" },
+    { senderId: "other", requester: { ...requester, senderId: "other" } },
+  ]) blocked(b.bind(tool, { ...current, ...altered }));
+  b.receive({ content: "ordinary text" }, { ...current, messageId: "message-b" });
+  blocked(b.bind(tool, current));
+});
+
 test("a QQ Douyin share binds when the agent tool hook exposes a conversation ID as channelId", () => {
   const b = createBindings();
   const douyin = "https://v.douyin.com/Abc123Xyz12/";
@@ -165,14 +180,18 @@ test("a pending or foreign attachment cannot automatically start a video task", 
 
 test("OpenClaw registration passes the verified source and preserves native image and text tool results", async () => {
   const asModule = source => ({ url: `data:text/javascript,${encodeURIComponent(source)}`, shortCircuit: true });
+  const entryUrl = new URL("../index.js", import.meta.url).href;
   const mock = registerHooks({ resolve(specifier, context, next) {
-    if (specifier === "openclaw/plugin-sdk/tool-plugin") return asModule(
-      "export function defineToolPlugin(d) {return {register(api){api.tool = d.tools(x => x)[0]}}}",
+    if (specifier === "openclaw/plugin-sdk/plugin-entry") return asModule(
+      "export const definePluginEntry = d => d, buildJsonPluginConfigSchema = jsonSchema => ({jsonSchema});"
+    );
+    if (specifier === "openclaw/plugin-sdk/runtime-store") return asModule(
+      "export function createPluginRuntimeStore() {let v; return {tryGetRuntime:()=>v,setRuntime:n=>{v=n}};}"
     );
     if (specifier === "openclaw/plugin-sdk/webhook-request-guards") return asModule(
       "export const runDetachedWebhookWork = work => Promise.resolve().then(work);",
     );
-    if (specifier === "./watch.js" && context.parentURL.endsWith("/hoshino-video-watch/index.js")) {
+    if (specifier === "./watch.js" && context.parentURL === entryUrl) {
       return asModule(`export async function watchVideo(source, options, config, signal) {
         signal.throwIfAborted();
         return {content: [{type:"text",text:"抽帧 0:01"}, {type:"image",data:"cGl4ZWw=",mimeType:"image/jpeg"}],
@@ -183,10 +202,12 @@ test("OpenClaw registration passes the verified source and preserves native imag
   } });
   try {
     const hooks = {};
-    const api = { on: (kind, hook) => { hooks[kind] = hook; }, pluginConfig: { pythonPath: "python" } };
+    const tools = new Map();
+    const api = { on: (kind, hook) => { hooks[kind] = hook; }, registerTool: (factory, opts) => tools.set(opts.name, factory),
+      pluginConfig: { pythonPath: "python" } };
     const { default: plugin } = await import("../index.js");
     plugin.register(api);
-    const runner = api.tool.factory({ api, toolContext: ctx });
+    const runner = tools.get("hoshino_watch_video")(ctx);
     hooks.message_received({ senderId: "sender", messageId: "msg", content: link }, ctx);
     assert.match(hooks.before_prompt_build({ currentUserMessageId: "msg" }, ctx).appendContext, /hoshino_watch_video/u);
     const args = {};

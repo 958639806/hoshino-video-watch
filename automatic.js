@@ -6,10 +6,11 @@ const resultLifetime = 2 * 60_000;
 const recentLifetime = 30 * 60_000;
 const configFields = ["pythonPath", "asrModel", "sshConfigPath", "douyinSshConfigPath", "biliMode"];
 
-export function createAutomaticWatch(watchVideo, { now = Date.now } = {}) {
+export function createAutomaticWatch(watchVideo, { now = Date.now, runInBackground = work => work() } = {}) {
   const jobs = new Map();
   const recent = new Map();
   let running = false;
+  let closed = false;
 
   function remove(job) {
     if (jobs.get(job.key) !== job) return;
@@ -38,7 +39,7 @@ export function createAutomaticWatch(watchVideo, { now = Date.now } = {}) {
   }
 
   function pump() {
-    if (running) return;
+    if (running || closed) return;
     prune();
     const job = [...jobs.values()].find(item => item.state === "queued");
     if (!job) return;
@@ -47,7 +48,15 @@ export function createAutomaticWatch(watchVideo, { now = Date.now } = {}) {
     job.state = "running";
     expireAfter(job, workerLifetime);
     // Dispatch the worker after the ingress hook returns.
-    void run(job);
+    const refused = () => {
+      running = false;
+      remove(job);
+    };
+    try {
+      void Promise.resolve(runInBackground(() => run(job))).catch(refused);
+    } catch {
+      refused();
+    }
   }
 
   async function run(job) {
@@ -74,6 +83,7 @@ export function createAutomaticWatch(watchVideo, { now = Date.now } = {}) {
   }
 
   function prepare(targets, config = {}) {
+    if (closed) return;
     prune();
     for (const { key, source, options = {} } of targets) {
       if (recent.has(key)) continue;
@@ -119,5 +129,11 @@ export function createAutomaticWatch(watchVideo, { now = Date.now } = {}) {
     });
   }
 
-  return { prepare, take, status };
+  function close() {
+    closed = true;
+    for (const job of jobs.values()) remove(job);
+    recent.clear();
+  }
+
+  return { prepare, take, status, close };
 }

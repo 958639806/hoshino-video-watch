@@ -11,6 +11,26 @@ const ttl = 30 * 60_000;
 const choiceError = "当前 QQ 消息里没有可读取的视频附件或受支持的视频链接。";
 const bindingError = "视频工具未能绑定当前 QQ 消息，尚未开始读取视频。";
 
+// The observation hook carries the channel-qualified route. A claiming hook
+// can carry the same conversation with its channel prefix removed.
+export function qqGroupConversation(value) {
+  return typeof value === "string" ? /^(?:qqbot:)?(group:[A-Za-z0-9_-]{6,80})$/u.exec(value)?.[1] : undefined;
+}
+
+function matchesInboundRoute(event, ctx) {
+  if (event.channel !== undefined && event.channel !== "qqbot" ||
+      event.metadata?.originatingChannel !== undefined && event.metadata.originatingChannel !== "qqbot" ||
+      event.accountId !== undefined && event.accountId !== ctx.accountId ||
+      ctx.trigger !== undefined && ctx.trigger !== "user") return false;
+  const routes = [ctx.conversationId, event.conversationId, event.metadata?.originatingTo].filter(value => value !== undefined);
+  if (!routes.length) return true;
+  if (!routes.every(validId)) return false;
+  const group = qqGroupConversation(routes[0]);
+  if (!routes.every(value => group ? qqGroupConversation(value) === group : value === routes[0])) return false;
+  const groupSession = /^agent:[a-z0-9_-]+:qqbot:(group:[a-z0-9_-]+)$/iu.exec(ctx.sessionKey)?.[1];
+  return !groupSession || (group ?? routes[0]).toLowerCase() === groupSession.toLowerCase();
+}
+
 function videoAttachment(path, mime = "", allowUnknown = true) {
   if (typeof path !== "string" || path.length > 4096 || /[\x00-\x1f]/u.test(path) ||
       !((posix.isAbsolute(path) && !path.startsWith("//")) || /^[A-Za-z]:[\\/]/u.test(path))) return false;
@@ -55,20 +75,22 @@ export function validateOptions(params = {}) {
   return { ...params };
 }
 
-function principal(event, ctx, prompt = false) {
+function principal(event, ctx, prompt, messageForRun) {
   const r = ctx.requester;
   // Agent hooks can use channelId for the raw conversation ID.
   const hookChannel = ctx.channel ?? ctx.messageProvider;
   const channel = r?.channel ?? hookChannel ?? (prompt ? ctx.channelId : undefined);
   const account = r?.accountId ?? ctx.accountId;
   const sender = r?.senderId ?? ctx.senderId;
-  const message = r?.sourceMessageId ?? (prompt ? event.currentUserMessageId ?? ctx.runId : undefined);
+  const run = ctx.runId ?? event.runId;
+  const message = r?.sourceMessageId ?? (prompt ? event.currentUserMessageId : undefined) ??
+    messageForRun(ctx.sessionKey, account, sender, run);
   if (channel !== "qqbot" || ![ctx.sessionKey, account, sender, message].every(validId) ||
-      (!prompt && !r) || (r?.trigger ?? ctx.trigger ?? "user") !== "user" ||
+      (!prompt && !r) || (r?.trigger && r.trigger !== "user") || (ctx.trigger && ctx.trigger !== "user") ||
       (ctx.channel && ctx.channel !== channel) || (ctx.messageProvider && ctx.messageProvider !== channel) ||
       (ctx.accountId && ctx.accountId !== account) ||
       (ctx.senderId && ctx.senderId !== sender) || (event.sessionKey && event.sessionKey !== ctx.sessionKey) ||
-      (prompt && r && event.currentUserMessageId && event.currentUserMessageId !== message) ||
+      (prompt && r?.sourceMessageId && event.currentUserMessageId && event.currentUserMessageId !== message) ||
       (prompt && !r && ctx.inputProvenance?.kind && ctx.inputProvenance.kind !== "external_user")) return;
   return { session: ctx.sessionKey, account, sender, message };
 }
@@ -90,7 +112,7 @@ function choices(sources) {
 }
 
 export function createBindings({ now = Date.now, resolveOrigin } = {}) {
-  const receipts = new Map(), calls = new Map();
+  const receipts = new Map(), calls = new Map(), runs = new Map();
   function remember(map, key, record) {
     if (map.size >= 1024 && !map.has(key)) map.delete(map.keys().next().value);
     map.set(key, { ...record, at: now() });
@@ -101,39 +123,62 @@ export function createBindings({ now = Date.now, resolveOrigin } = {}) {
     map.delete(key);
   }
 
-  function receive(event, ctx) {
-    const p = { session: ctx.sessionKey, account: ctx.accountId, sender: event.senderId, message: event.messageId };
+  function bindRun(p, runId) {
+    if (!validId(runId)) return;
+    const key = JSON.stringify([p.session, p.account, p.sender, runId]);
+    const prior = recent(runs, key);
+    // A coalesced run may contain multiple inbound messages. Only an explicit
+    // host-provided source message can select between those receipts.
+    remember(runs, key, { message: prior && prior.message !== p.message ? null : p.message });
+  }
+
+  function messageForRun(session, account, sender, runId) {
+    if (!validId(runId)) return;
+    const bound = recent(runs, JSON.stringify([session, account, sender, runId]));
+    if (bound) return bound.message;
+    // Some QQ runtimes reuse the native message ID as their run ID.
+    if (recent(receipts, receiptKey({ session, account, sender, message: runId }))) return runId;
+  }
+
+  function receive(event, ctx, observeMedia = true) {
+    const p = { session: ctx.sessionKey, account: ctx.accountId, sender: event.senderId ?? ctx.senderId,
+      message: event.messageId ?? ctx.messageId };
     if (ctx.channelId !== "qqbot" || !Object.values(p).every(validId) ||
         (event.sessionKey && event.sessionKey !== p.session) || (ctx.senderId && ctx.senderId !== p.sender) ||
-        (ctx.messageId && ctx.messageId !== p.message) ||
-        (event.metadata?.originatingTo && ctx.conversationId && event.metadata.originatingTo !== ctx.conversationId)) return [];
+        (ctx.messageId && ctx.messageId !== p.message) || (event.runId && ctx.runId && event.runId !== ctx.runId) ||
+        (event.metadata?.senderId !== undefined && event.metadata.senderId !== p.sender) ||
+        (event.metadata?.messageId !== undefined && event.metadata.messageId !== p.message) ||
+        !matchesInboundRoute(event, ctx)) return [];
+    bindRun(p, ctx.runId ?? event.runId);
     const key = receiptKey(p);
     const prior = recent(receipts, key);
-    const ready = event.mediaStagingPending !== true && event.metadata?.mediaStagingPending !== true;
+    const ready = observeMedia && event.mediaStagingPending !== true && event.metadata?.mediaStagingPending !== true;
     const media = ready && Array.isArray(event.media) ? event.media.filter(item =>
       item && (!item.messageId || item.messageId === p.message)) : [];
     const mime = item => item.contentType ?? item.mimeType ?? item.type ?? (item.kind === "video" ? "video/*" : "");
-    const files = media.filter(item => videoAttachment(item.path, mime(item))).map(item => item.path);
-    const links = linksIn(event.content);
+    const files = [...new Set(media.filter(item => videoAttachment(item.path, mime(item))).map(item => item.path))];
+    const links = prior?.links ?? linksIn(event.content);
+    const videoPaths = new Set(media.filter(item => videoAttachment(item.path, mime(item), false)).map(item => item.path));
     const automatic = [
-      ...media.filter(item => videoAttachment(item.path, mime(item), false)).map(item => ({ kind: "file", value: item.path })),
-      ...(prior?.links ?? links).map(value => ({ kind: "url", value })),
+      ...[...videoPaths].map(value => ({ kind: "file", value })),
+      ...links.map(value => ({ kind: "url", value })),
     ].map(source => watchTarget(p, source));
     if ((!prior && (files.length || links.length)) || (prior && !prior.files.length && files.length)) {
-      remember(receipts, key, { files, links: prior?.links ?? links, automatic });
+      remember(receipts, key, { files, links, automatic });
     }
     return recent(receipts, key)?.automatic ?? [];
   }
 
   function sourcesFor(event, ctx, prompt = false) {
-    const p = principal(event, ctx, prompt);
+    const p = principal(event, ctx, prompt, messageForRun);
     if (!p) return [];
     let origin = p;
     let receipt = recent(receipts, receiptKey(origin));
     // QQ passes the native inbound message ID as runId. A harness can expose
     // a different admission ID as currentUserMessageId.
-    if (!receipt && prompt && !ctx.requester && validId(ctx.runId) && ctx.runId !== p.message) {
-      origin = { ...p, message: ctx.runId };
+    if (!receipt && prompt && !ctx.requester?.sourceMessageId) {
+      const message = messageForRun(p.session, p.account, p.sender, ctx.runId ?? event.runId);
+      origin = { ...p, message };
       receipt = recent(receipts, receiptKey(origin));
     }
     if (!receipt && resolveOrigin && ctx.requester) {
@@ -143,6 +188,7 @@ export function createBindings({ now = Date.now, resolveOrigin } = {}) {
         receipt = recent(receipts, receiptKey(origin));
       }
     }
+    if (receipt && prompt) bindRun(origin, ctx.runId ?? event.runId);
     const readAssets = Array.isArray(ctx.requester?.readAssets) ? ctx.requester.readAssets : undefined;
     const paths = receipt?.files?.length ? receipt.files : (readAssets || []).filter(path => videoAttachment(path));
     const files = [...new Set(paths)].map(value => ({ kind: "file", value, readable: !readAssets || readAssets.includes(value) }));
@@ -160,17 +206,18 @@ export function createBindings({ now = Date.now, resolveOrigin } = {}) {
   }
 
   function dispatchTargets(event, ctx) {
-    const p = { session: ctx.sessionKey, account: ctx.accountId, sender: ctx.senderId, message: ctx.messageId };
-    if (ctx.channelId !== "qqbot" || !Object.values(p).every(validId) ||
-        event.messageId !== p.message || event.senderId !== p.sender || event.sessionKey !== p.session) return [];
-    return recent(receipts, receiptKey(p))?.automatic ?? [];
+    if (event.messageId !== ctx.messageId || event.senderId !== ctx.senderId ||
+        event.sessionKey !== undefined && event.sessionKey !== ctx.sessionKey) return [];
+    // Observers are fire-and-forget. The claiming hook also receives the
+    // current message's content, while only the observer supplies staged media.
+    return receive(event, ctx, false);
   }
 
   function bind(event, ctx) {
     if (!toolMatches(event.toolName)) return;
     try {
       const params = validateOptions(event.params);
-      const p = principal(event, ctx);
+      const p = principal(event, ctx, false, messageForRun);
       const run = ctx.runId || event.runId, id = event.toolCallId || ctx.toolCallId;
       if (!p || !validId(run) || !validId(id) ||
           (event.runId && ctx.runId && event.runId !== ctx.runId) ||
@@ -197,7 +244,7 @@ export function createBindings({ now = Date.now, resolveOrigin } = {}) {
         (ctx.deliveryContext?.accountId && ctx.deliveryContext.accountId !== p.account) ||
         (ctx.deliveryContext?.channel && ctx.deliveryContext.channel !== "qqbot") ||
         (r && (r.channel !== "qqbot" || r.accountId !== p.account || r.senderId !== p.sender ||
-          r.sourceMessageId !== p.message || (r.trigger && r.trigger !== "user") ||
+          (r.sourceMessageId && r.sourceMessageId !== p.message) || (r.trigger && r.trigger !== "user") ||
           (record.target.source.kind === "file" && Array.isArray(r.readAssets) && !r.readAssets.includes(record.target.source.value))))) {
       throw new Error(bindingError);
     }

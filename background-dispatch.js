@@ -1,5 +1,6 @@
 import { createHash, randomUUID } from "node:crypto";
-import { setTimeout as sleep } from "node:timers/promises";
+import { setImmediate as nextTurn, setTimeout as sleep } from "node:timers/promises";
+import { qqGroupConversation } from "./binding.js";
 
 const evidenceTool = "hoshino_video_evidence";
 const evidenceToolPattern = /^(?:mcp__openclaw__|openclaw__|openclaw_direct__|openclaw)?hoshino_video_evidence$/u;
@@ -38,7 +39,7 @@ function taskMessage(content, count) {
   ].join("\n");
 }
 
-export function createVideoDispatch({ now = Date.now, detach } = {}) {
+export function createVideoDispatch({ now = Date.now, detach, signal } = {}) {
   const workers = new Map();
   const origins = new Map();
 
@@ -59,8 +60,11 @@ export function createVideoDispatch({ now = Date.now, detach } = {}) {
     try {
       const { runId } = entry;
       let text = timeoutReply;
-      while (now() < entry.replyDeadline) {
-        const result = await api.runtime.subagent.waitForRun({ runId, timeoutMs: entry.replyDeadline - now() });
+      while (!signal?.aborted && now() < entry.replyDeadline) {
+        const remaining = entry.replyDeadline - now();
+        const timeoutMs = signal ? Math.min(remaining, 3000) : remaining;
+        const result = await api.runtime.subagent.waitForRun({ runId, timeoutMs });
+        if (signal?.aborted) return;
         if (result?.runId !== runId) {
           warn(api, entry, "invalid run snapshot");
           return;
@@ -69,21 +73,22 @@ export function createVideoDispatch({ now = Date.now, detach } = {}) {
           if (now() < entry.replyDeadline) text = renderReply(result, entry);
           break;
         }
-        if (result.status === "timeout") break;
-        if (result.status !== "pending") {
+        if (result.status === "timeout") {
+          if (timeoutMs >= remaining || result.endedAt != null || result.stopReason || result.timeoutPhase) break;
+        } else if (result.status !== "pending") {
           warn(api, entry, "invalid run status");
           return;
         }
         const delay = Math.min(1_000, entry.replyDeadline - now());
-        if (delay > 0) await sleep(delay, undefined, { ref: false });
+        if (delay > 0) await sleep(delay, undefined, { ref: false, signal });
       }
-      if (!text) return;
+      if (!text || signal?.aborted) return;
       const receipt = await send({ operationId: entry.operationId, text });
       if (receipt?.sendState !== "confirmed" || !hasExactId(receipt.messageId))
         warn(api, entry, receipt?.sendState === "not-sent" ? "rejected" : "unconfirmed");
     } catch {
       // A thrown send can be an unknown ACK. A second send could duplicate it.
-      warn(api, entry, "observer or delivery failed");
+      if (!signal?.aborted) warn(api, entry, "observer or delivery failed");
     } finally {
       workers.delete(entry.sessionKey);
     }
@@ -93,7 +98,7 @@ export function createVideoDispatch({ now = Date.now, detach } = {}) {
     const session = ctx?.sessionKey;
     const [, agent, group] = groupSession.exec(session || "") ?? [];
     // QQ's group label is optional, so the host can report isGroup=false for a group session.
-    if (!agent || ctx.channelId !== "qqbot" || ctx.trigger && ctx.trigger !== "user" ||
+    if (!agent || signal?.aborted || ctx.channelId !== "qqbot" || ctx.trigger && ctx.trigger !== "user" ||
         event?.channel && event.channel !== "qqbot" ||
         event?.sessionKey && event.sessionKey !== session ||
         !hasExactId(ctx.accountId) || !hasExactId(ctx.senderId) || event?.senderId !== ctx.senderId ||
@@ -121,28 +126,14 @@ export function createVideoDispatch({ now = Date.now, detach } = {}) {
     const start = async () => {
       try {
         const assertCurrent = () => {
-          if (admissionExpired) throw new Error("video admission timed out");
+          signal?.throwIfAborted();
+          if (admissionExpired || workers.get(sessionKey) !== entry || now() >= entry.until)
+            throw new Error("video admission timed out");
         };
         const outbound = api.runtime.channel?.outbound;
         const adapter = outbound?.loadAdapter ? await outbound.loadAdapter("qqbot") : undefined;
-        const supportsPassive = typeof adapter?.bindPassiveText === "function";
-        let send;
-        if (supportsPassive) {
-          const conversation = ctx.conversationId;
-          if (typeof conversation !== "string" || !/^group:[A-Za-z0-9_-]{6,80}$/u.test(conversation) ||
-              conversation.toLowerCase() !== `group:${group.toLowerCase()}` ||
-              typeof detach !== "function" || typeof api.runtime.subagent.waitForRun !== "function" ||
-              now() >= entry.replyDeadline) {
-            throw new Error("exact QQ requester route is unavailable");
-          }
-          send = adapter.bindPassiveText({
-            to: `qqbot:${conversation}`, accountId: ctx.accountId, replyToId: ctx.messageId, receivedAt,
-          });
-          if (typeof send !== "function") throw new Error("exact QQ requester account is unavailable");
-          entry.passive = true;
-        }
         assertCurrent();
-        const admitted = await api.runtime.subagent.run({
+        const request = {
           assertCurrent,
           sessionKey,
           idempotencyKey: operationId,
@@ -151,20 +142,50 @@ export function createVideoDispatch({ now = Date.now, detach } = {}) {
           lightContext: true,
           lane: "subagent",
           deliver: false,
-          ...(!send && { completionDelivery: "current-requester" }),
           toolsAlsoAllow: [evidenceTool],
-        });
+        };
+        if (typeof adapter?.bindPassiveText === "function") {
+          const conversation = qqGroupConversation(ctx.conversationId);
+          if (conversation?.toLowerCase() !== `group:${group.toLowerCase()}` ||
+              typeof detach !== "function" || typeof api.runtime.subagent.waitForRun !== "function" ||
+              now() >= entry.replyDeadline) throw new Error("exact QQ requester route is unavailable");
+          const origin = { to: `qqbot:${conversation}`, accountId: ctx.accountId, replyToId: ctx.messageId, receivedAt };
+          entry.passive = true;
+          entry.until = entry.replyDeadline;
+          void detach(async () => {
+            let send;
+            try {
+              await nextTurn();
+              assertCurrent();
+              send = adapter.bindPassiveText(origin);
+              if (typeof send !== "function") throw new Error("exact QQ requester account is unavailable");
+              const admitted = await api.runtime.subagent.run(request);
+              if (!hasId(admitted?.runId) || admitted.sessionKey && admitted.sessionKey !== sessionKey)
+                throw new Error("unexpected subagent admission");
+              entry.runId = admitted.runId;
+            } catch {
+              if (!signal?.aborted) {
+                warn(api, entry, "admission failed");
+                if (typeof send === "function" && now() < entry.replyDeadline)
+                  await send({ operationId, text: "这次视频分析没能开始，可以重新发视频或链接。" });
+              }
+              workers.delete(sessionKey);
+              return;
+            }
+            await observe(api, entry, send);
+          }).catch(() => {
+            workers.delete(sessionKey);
+            if (!signal?.aborted) warn(api, entry, "background admission or delivery failed");
+          });
+          return true;
+        }
+        // The stock adapter captures the requester only while before_dispatch is active.
+        const admitted = await api.runtime.subagent.run({ ...request, completionDelivery: "current-requester" });
         if (!hasId(admitted?.runId) || admitted.sessionKey && admitted.sessionKey !== sessionKey) {
           throw new Error("unexpected subagent admission");
         }
         entry.runId = admitted.runId;
-        if (send) {
-          assertCurrent();
-          void detach(() => observe(api, entry, send)).catch(() => {
-            workers.delete(sessionKey);
-            warn(api, entry, "observer admission failed");
-          });
-        } else if (entry.finishedRunId === entry.runId) workers.delete(sessionKey);
+        if (entry.finishedRunId === entry.runId) workers.delete(sessionKey);
         return true;
       } catch {
         workers.delete(sessionKey);

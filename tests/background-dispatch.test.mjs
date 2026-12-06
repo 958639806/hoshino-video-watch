@@ -130,6 +130,7 @@ function passiveRuntime({ wait, send, now = () => 225_000 }) {
 
 test("video analysis and its outbound send never hold the dispatch hook", async () => {
   const jobs = new Map();
+  const analysisStarted = Promise.withResolvers();
   const sendStarted = Promise.withResolvers();
   const qqResponse = Promise.withResolvers();
   const { api, d, runs, completed } = passiveRuntime({
@@ -137,6 +138,7 @@ test("video analysis and its outbound send never hold the dispatch hook", async 
       assert.equal(timeoutMs, 217_000);
       const job = Promise.withResolvers();
       jobs.set(runId, job);
+      analysisStarted.resolve();
       return job.promise;
     },
     send: input => {
@@ -146,12 +148,14 @@ test("video analysis and its outbound send never hold the dispatch hook", async 
   });
   const sharing = { ...event, timestamp: 222_000, replyToId: "quoted-older-message" };
   assert.deepEqual(await d.dispatch(api, sharing, { ...ctx, replyToId: sharing.replyToId }, targets), { handled: true });
-  const [{ sessionKey: key, idempotencyKey }] = runs;
-  assert.ok(jobs.has(key));
+  assert.equal(runs.length, 0);
   const chat = { ...event, content: "普通聊天", messageId: "ordinary-01" };
   const chatCtx = { ...ctx, messageId: chat.messageId };
   assert.equal(await d.dispatch(api, chat, chatCtx, []), undefined);
   assert.deepEqual(await d.dispatch(api, sharing, ctx, targets), { handled: true });
+  await analysisStarted.promise;
+  const [{ sessionKey: key, idempotencyKey }] = runs;
+  assert.ok(jobs.has(key));
   assert.equal(runs.length, 1);
 
   const worker = d.worker(key);
@@ -176,11 +180,37 @@ test("exact passive delivery does not substitute a different conversation or exp
     wait: () => assert.fail("must not wait"),
     send: () => assert.fail("must not send"),
   });
-  for (const conversationId of [undefined, "group:another-group", "qqbot:group:Sample-Group", "Group:Sample-Group"]) {
+  for (const conversationId of [undefined, "group:another-group", "qqbot:group:another-group", "Group:Sample-Group"]) {
     assert.equal(await d.dispatch(api, event, { ...ctx, conversationId }, targets), undefined);
   }
   assert.equal(await d.dispatch(api, { ...event, timestamp: 1 }, ctx, targets), undefined);
   assert.equal(runs.length, 0);
+});
+
+test("a slow admission on the passive adapter releases the hook and reports failure to the original group once", async () => {
+  const admission = Promise.withResolvers();
+  const started = Promise.withResolvers();
+  const sent = [];
+  const { api, d, completed } = passiveRuntime({
+    wait: () => assert.fail("rejected admission must not be observed"),
+    send: input => { sent.push(input); return { sendState: "confirmed", messageId: "ack" }; },
+  });
+  api.runtime.subagent.run = request => {
+    assert.equal(request.completionDelivery, undefined);
+    started.resolve();
+    return admission.promise;
+  };
+  const original = { ...ctx, conversationId: "qqbot:group:Sample-Group" };
+  assert.deepEqual(await d.dispatch(api, event, original, targets), { handled: true });
+  await started.promise;
+  assert.equal(await d.dispatch(api, { ...event, messageId: "next" }, { ...original, messageId: "next" }, []), undefined);
+  admission.reject(new Error("admission unavailable"));
+  await completed();
+  assert.deepEqual(await d.dispatch(api, event, original, targets), { handled: true });
+  assert.equal(sent.length, 1);
+  assert.equal(sent[0].to, "qqbot:group:Sample-Group");
+  assert.equal(sent[0].replyToId, ctx.messageId);
+  assert.match(sent[0].text, /没能开始/u);
 });
 
 test("a missing, rejected, or uncertain acknowledgement never triggers another send", async () => {

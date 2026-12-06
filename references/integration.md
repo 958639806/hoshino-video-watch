@@ -4,7 +4,9 @@
 
 安装插件后，在对应的 QQ 群配置允许未 @ 的消息进入 OpenClaw，例如设置 `requireMention: false`。插件从可信入站上下文绑定账号、会话、发送人和消息 ID。自动取证使用该消息中的视频附件和 [平台清单](../scripts/platforms.json) 能识别的公开链接。
 
-独立后台会话的任务登记交给 `before_dispatch`，插件给登记设置约 2.5 秒的等待边界。取源、抽帧、转写和读片在后台会话继续。忙时或后台登记失败时，原消息仍能进入正常处理流程。前台工具查询会即时返回取证状态，后台工具能等到当前任务的图片并按用户指定的时间范围复看。
+OpenClaw 2026.12.3 会为每次加载建立独立的插件实例。安装时接受清单声明的会话读取能力，或沿用显式设置的 `plugins.entries.hoshino-video-watch.hooks.allowConversationAccess`，供提示构建和子代理结束钩子使用。
+
+`before_dispatch` 核对群、账号和原消息。在标准适配器上，插件会在钩子内等待子代理登记，从而保留 OpenClaw 绑定的回传目标。适配器提供 `bindPassiveText` 时，插件在后台登记子代理并等待结果。入口选择适配器和标准登记的总等待上限为 2.5 秒。取源、抽帧、转写和读片在后台进行。
 
 标准 QQ 适配器使用 OpenClaw 的 `completionDelivery: "current-requester"` 将解读送回来源会话。如果宿主采用提供 `bindPassiveText` 的定制 QQ 出站适配器，插件会绑定原消息的群、QQ 账号和消息 ID，再由适配器被动回复原消息。插件给该路径的分析留出约 220 秒，并预留 QQ 投递时间。收到确认时记录消息 ID 的存在，投递结果不明确时本次任务只发起一次发送。
 

@@ -23,7 +23,10 @@ const jpeg = "/9j/4AAQSkZJRgABAgAAAQABAAD//gAPTGF2YzYzLjEuMTAyAP/bAEMACAQEBAQEBQ
 
 const sdk = registerHooks({ resolve(specifier, context, next) {
   const shims = {
-    "openclaw/plugin-sdk/tool-plugin": "export function defineToolPlugin(d) { return { register(api) { api.tools = d.tools(x => x); } }; }",
+    "openclaw/plugin-sdk/plugin-entry":
+      "export const definePluginEntry = d => d, buildJsonPluginConfigSchema = jsonSchema => ({jsonSchema});",
+    "openclaw/plugin-sdk/runtime-store":
+      "export function createPluginRuntimeStore() {let v; return {tryGetRuntime:()=>v,setRuntime:n=>{v=n}};}",
     "openclaw/plugin-sdk/webhook-request-guards": "export const runDetachedWebhookWork = work => Promise.resolve().then(work);",
   };
   const shim = shims[specifier];
@@ -106,6 +109,8 @@ async function fromQQ(value, config = {}, options = {}) {
   let requestedSession;
   let workerRun;
   const api = {
+    tools: new Map(),
+    registerTool(factory, options) { this.tools.set(options.name, factory); },
     pluginConfig: { pythonPath: python, ...config },
     on: (name, fn) => { hooks[name] = fn; },
     runtime: { subagent: { async run(request) {
@@ -128,7 +133,7 @@ async function fromQQ(value, config = {}, options = {}) {
   assert.deepEqual(await hooks.before_dispatch(event, inbound), { handled: true });
   assert.equal(typeof requestedSession, "string");
   const worker = { sessionKey: requestedSession, runId: workerRun };
-  const runner = api.tools.find(tool => tool.name === "hoshino_video_evidence").factory({ api, toolContext: worker });
+  const runner = api.tools.get("hoshino_video_evidence")(worker);
   assert.equal(hooks.before_tool_call({ toolName: runner.name, toolCallId: id, params: options }, worker), undefined);
   const result = await runner.execute(id, options, new AbortController().signal);
   hooks.agent_end({}, worker);

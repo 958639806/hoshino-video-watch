@@ -23,7 +23,7 @@
 
 ## 安装
 
-准备 OpenClaw 2026.9.8 或更新版本、已启用的 QQ 频道、能读取图片工具结果的视觉模型、Node.js 24、Python 3.10+、FFmpeg 5.1+ 与 FFprobe。FFmpeg 和 FFprobe 可从 `PATH` 查找，也可通过 `FFMPEG` 和 `FFPROBE` 指定。
+准备 OpenClaw 2026.12.3 或更新版本、已启用的 QQ 频道、能读取图片工具结果的视觉模型、Node.js 24、Python 3.10+、FFmpeg 5.1+ 与 FFprobe。FFmpeg 和 FFprobe 可从 `PATH` 查找，也可通过 `FFMPEG` 和 `FFPROBE` 指定。
 
 在仓库根目录运行下列命令。示例使用类 Unix shell。
 
