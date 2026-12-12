@@ -1,10 +1,11 @@
+import { isAbsolute, join } from "node:path";
 import { buildJsonPluginConfigSchema, definePluginEntry } from "openclaw/plugin-sdk/plugin-entry";
 import { createPluginRuntimeStore } from "openclaw/plugin-sdk/runtime-store";
 import manifest from "./openclaw.plugin.json" with { type: "json" };
 import { runDetachedWebhookWork } from "openclaw/plugin-sdk/webhook-request-guards";
 import { createAutomaticWatch } from "./automatic.js";
 import { createVideoDispatch } from "./background-dispatch.js";
-import { createBindings, validateOptions } from "./binding.js";
+import { createBindings, qqGroupConversation, validateOptions } from "./binding.js";
 import { watchVideo } from "./watch.js";
 
 const name = "hoshino_watch_video";
@@ -21,6 +22,9 @@ const parameters = {
     frames: { type: "integer", minimum: 2, maximum: 32, description: "本次希望抽取的帧数。" },
   },
 };
+const watchParameters = { ...parameters, properties: { ...parameters.properties,
+  url: { type: "string", maxLength: 4096, description: "仅可选用当前 QQ 原消息中已有的完整视频链接。与 sourceIndex 同时传入时须指向同一视频。" },
+} };
 function resolveOrigin(event, ctx) {
   const key = Symbol.for("openclaw.qqControlledMediaJobs.v1");
   const manager = globalThis[key];
@@ -28,6 +32,38 @@ function resolveOrigin(event, ctx) {
   try {
     if (manager?.scoped?.(snapshot)) return manager.originFor(snapshot.requester, snapshot);
   } catch { /* This optional host capability can only resolve a verified alias. */ }
+}
+
+const groupOwnerGuardId = "qq-group-owner-guard";
+const groupOwnerGuardKey = Symbol.for("openclaw.qqGroupOwnerGuard");
+const qqGroupSession = /^agent:[a-z0-9_-]+:qqbot:group:([a-z0-9_-]+)$/iu;
+
+function usesGroupOwnerGuard(api, ctx) {
+  return ctx?.channelId === "qqbot" && qqGroupSession.test(ctx.sessionKey || "") &&
+    (Object.hasOwn(api.config?.plugins?.entries ?? {}, groupOwnerGuardId) ||
+      Object.hasOwn(globalThis, groupOwnerGuardKey));
+}
+
+function allowsGroupVideo(api, ctx) {
+  if (!usesGroupOwnerGuard(api, ctx)) return true;
+  const guard = Object.getOwnPropertyDescriptor(globalThis, groupOwnerGuardKey)?.value;
+  const routeGroup = qqGroupConversation(ctx.conversationId)?.slice("group:".length);
+  const [, sessionGroup] = qqGroupSession.exec(ctx.sessionKey);
+  if (!routeGroup || routeGroup.toLowerCase() !== sessionGroup.toLowerCase() ||
+      (ctx.trigger !== undefined && ctx.trigger !== "user")) return false;
+  try {
+    if (guard?.registrationMode !== "full" || typeof guard.canAutoWatchGroupVideo !== "function") return false;
+    return guard.canAutoWatchGroupVideo(Object.freeze({
+      sessionKey: ctx.sessionKey, trigger: "user",
+      requester: Object.freeze({
+        channel: "qqbot", trigger: "user", targetId: routeGroup,
+        accountId: ctx.accountId, senderId: ctx.senderId, sourceMessageId: ctx.messageId,
+        ...(ctx.senderIsOwner === false ? { senderIsOwner: false } : {}),
+      }),
+    })) === true;
+  } catch {
+    return false;
+  }
 }
 
 const runtimeStore = createPluginRuntimeStore({
@@ -55,34 +91,42 @@ function stateForRegistration(api) {
   return state;
 }
 
-const pendingResult = (busy = false) => ({
-  content: [{ type: "text", text: busy ? "视频处理队列暂满。本轮请继续回应其他话题。" :
-    "视频正在后台处理。本轮可继续回应其他话题，画面和台词以实际取得的证据为准。" }],
-  details: { status: busy ? "busy" : "processing" },
+const toolDeadlineMs = 24_000;
+const pendingResult = () => ({
+  content: [{ type: "text", text: "视频正在后台处理。本轮可继续回应其他话题，画面和台词以实际取得的证据为准。" }],
+  details: { status: "processing" },
+});
+
+const unavailableResult = () => ({
+  content: [{ type: "text", text: "这次没能在等待时间内取得实际画面，请稍后重新发送视频或链接。" }],
+  details: { status: "unavailable" },
 });
 
 function register(api) {
   const { bindings, automatic, background } = stateForRegistration(api);
+  const stateDir = api.runtime?.state?.resolveStateDir?.();
+  const tempRoot = typeof stateDir === "string" && isAbsolute(stateDir) ? join(stateDir, "tmp", "hoshino-video-watch") : undefined;
+  const watchConfig = () => tempRoot ? { ...api.pluginConfig, tempRoot } : api.pluginConfig || {};
   api.registerTool(toolContext => {
     if (toolContext.sandboxed) return null;
     return {
-      name, label: "看视频", description, parameters,
+      name, label: "看视频", description, parameters: watchParameters,
       async execute(callId, args, signal) {
         signal?.throwIfAborted();
         toolContext.assertInvocationCurrent?.();
         const { target, options } = bindings.take(callId, args, toolContext);
-        const config = api.pluginConfig || {};
+        const config = watchConfig();
+        if (background.isPending(target)) return pendingResult();
         const scoped = Object.keys(options).length ?
           { ...target, key: JSON.stringify([target.key, options.start, options.end, options.frames]), options } : target;
-        const ready = automatic.status(scoped) === "ready";
-        if (!ready) {
-          automatic.prepare([scoped], config);
-          return pendingResult(!automatic.status(scoped));
-        }
-        const result = await automatic.take(scoped, {}, config, signal);
+        // Only an admitted group worker has a later delivery path. Otherwise wait for evidence here.
+        const deadline = AbortSignal.timeout(toolDeadlineMs);
+        const active = signal ? AbortSignal.any([signal, deadline]) : deadline;
+        automatic.prepare([scoped], config, { allowReread: true });
+        const result = await automatic.take(scoped, {}, config, active, { cancelOnAbort: true });
         signal?.throwIfAborted();
         toolContext.assertInvocationCurrent?.();
-        return result ?? pendingResult(true);
+        return result ?? unavailableResult();
       },
     };
   }, { name });
@@ -101,7 +145,7 @@ function register(api) {
         const { sourceIndex = 1, ...options } = validateOptions(args);
         const target = worker.targets[sourceIndex - 1];
         if (!target) throw new Error("视频序号不在本条消息范围内。");
-        const config = api.pluginConfig || {};
+        const config = watchConfig();
         const prepared = await automatic.take(target, options, config, signal);
         signal?.throwIfAborted();
         const result = prepared ?? await watchVideo(target.source, options, config, signal);
@@ -115,10 +159,15 @@ function register(api) {
 
   api.on("message_received", (event, ctx) => {
     const targets = bindings.receive(event, ctx);
-    const config = api.pluginConfig || {};
-    automatic.prepare(targets, config);
+    // Defer protected group reads until the claiming hook has verified the route.
+    if (!usesGroupOwnerGuard(api, ctx)) automatic.prepare(targets, watchConfig());
   });
-  api.on("before_dispatch", (event, ctx) => background.dispatch(api, event, ctx, bindings.dispatchTargets(event, ctx)));
+  api.on("before_dispatch", (event, ctx) => {
+    const targets = bindings.dispatchTargets(event, ctx);
+    if (!targets.length || !allowsGroupVideo(api, ctx)) return;
+    if (usesGroupOwnerGuard(api, ctx)) automatic.prepare(targets, watchConfig());
+    return background.dispatch(api, event, ctx, targets);
+  });
   api.on("before_prompt_build", (event, ctx) => background.worker(ctx.sessionKey) ?
     { toolsAllow: [evidenceTool] } : bindings.hint(event, ctx));
   api.on("before_tool_call", (event, ctx) => background.guard(event, ctx) ?? bindings.bind(event, ctx),

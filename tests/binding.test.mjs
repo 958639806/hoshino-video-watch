@@ -194,6 +194,7 @@ test("OpenClaw registration passes the verified source and preserves native imag
     if (specifier === "./watch.js" && context.parentURL === entryUrl) {
       return asModule(`export async function watchVideo(source, options, config, signal) {
         signal.throwIfAborted();
+        globalThis.__testWatchCalls = (globalThis.__testWatchCalls ?? 0) + 1;
         return {content: [{type:"text",text:"抽帧 0:01"}, {type:"image",data:"cGl4ZWw=",mimeType:"image/jpeg"}],
           details:{source,options,config}};
       }`);
@@ -220,8 +221,47 @@ test("OpenClaw registration passes the verified source and preserves native imag
     await assert.rejects(() => runner.execute(tool.toolCallId, args, signal));
     const revisit = { start: 1, end: 2 };
     assert.equal(hooks.before_tool_call({ ...tool, toolCallId: "revisit", params: revisit }, ctx), undefined);
-    const pending = await runner.execute("revisit", revisit, signal);
-    assert.equal(pending.details.status, "processing");
+    const reviewed = await runner.execute("revisit", revisit, signal);
+    assert.deepEqual(reviewed.details.options, revisit);
+    assert.deepEqual(reviewed.content.map(part => part.type), ["text", "image"]);
+    assert.equal(runner.parameters.properties.url.maxLength, 4096);
+
+    const dm = { ...ctx, sessionKey: "agent:main:qqbot:direct:sender",
+      requester: { ...ctx.requester, sourceMessageId: "private" } };
+    hooks.message_received({ senderId: dm.senderId, messageId: "private", content: link }, dm);
+    const directCall = { ...tool, toolCallId: "direct", params: { url: link } };
+    assert.equal(hooks.before_tool_call(directCall, dm), undefined);
+    const privateRunner = tools.get("hoshino_watch_video")(dm);
+    const privateResult = await privateRunner.execute("direct", directCall.params, signal);
+    assert.equal(privateResult.details.source.value, link);
+    assert.deepEqual(privateResult.details.options, {});
+
+    // A protected group must not start a job through either ingress hook before admission.
+    const key = Symbol.for("openclaw.qqGroupOwnerGuard");
+    const group = { ...ctx, sessionKey: "agent:main:qqbot:group:example", conversationId: "group:example",
+      messageId: "guarded" };
+    const event = { messageId: group.messageId, senderId: group.senderId, content: link };
+    api.config = { plugins: { entries: { "qq-group-owner-guard": { enabled: true } } } };
+    let admissions = 0;
+    api.runtime = { subagent: { run: async () => ({ runId: "worker-" + ++admissions }) } };
+    const before = globalThis.__testWatchCalls;
+    hooks.message_received(event, group);
+    assert.equal(await hooks.before_dispatch(event, group), undefined);
+    try {
+      globalThis[key] = { registrationMode: "full", canAutoWatchGroupVideo: () => false };
+      assert.equal(await hooks.before_dispatch(event, group), undefined);
+      await new Promise(resolve => setImmediate(resolve));
+      assert.equal(globalThis.__testWatchCalls, before);
+      assert.equal(admissions, 0);
+      globalThis[key].canAutoWatchGroupVideo = request =>
+        Object.isFrozen(request.requester) && request.requester.targetId === "example";
+      assert.deepEqual(await hooks.before_dispatch(event, group), { handled: true });
+      assert.equal(admissions, 1);
+      assert.equal(globalThis.__testWatchCalls, before + 1);
+    } finally {
+      delete globalThis[key];
+      delete globalThis.__testWatchCalls;
+    }
   } finally {
     mock.deregister();
   }

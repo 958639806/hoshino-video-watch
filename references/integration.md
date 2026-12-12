@@ -6,6 +6,12 @@
 
 OpenClaw 2026.12.3 会为每次加载建立独立的插件实例。安装时接受清单声明的会话读取能力，或沿用显式设置的 `plugins.entries.hoshino-video-watch.hooks.allowConversationAccess`，供提示构建和子代理结束钩子使用。
 
+私聊的连续追问依赖适配器提供可信的 `metadata.qqCurrentUserText`、原始消息时间戳和一致的 QQ 私聊路由。适配器也可通过 `metadata.qqMediaShareLinks` 提供单个已确认的 B 站来源。只在同一账号、发送人和私聊内，对五分钟内紧邻的单链接分享和明确请求进行关联。普通同条消息链接无需这些扩展字段。
+
+主工具接受 `sourceIndex` 或本条消息已有的 `url`，两者同时提供时必须一致。后台证据工具只接受序号。没有后台会话接手时，主工具最多等 24 秒。相同来源和取样参数在 30 分钟去重窗口内允许一次显式重读。宿主提供绝对状态目录时，解码和下载使用其下的 `tmp/hoshino-video-watch`，每次任务单独建目录并在结束时清理。
+
+若宿主配置了可选的 `qq-group-owner-guard`，群视频会等待守护的 `canAutoWatchGroupVideo` 授权再自动取源。守护缺失或尚未完整加载时，对应群聊暂停自动读取。普通安装无需额外安装这个守护。
+
 `before_dispatch` 核对群、账号和原消息。在标准适配器上，插件会在钩子内等待子代理登记，从而保留 OpenClaw 绑定的回传目标。适配器提供 `bindPassiveText` 时，插件在后台登记子代理并等待结果。入口选择适配器和标准登记的总等待上限为 2.5 秒。取源、抽帧、转写和读片在后台进行。
 
 标准 QQ 适配器使用 OpenClaw 的 `completionDelivery: "current-requester"` 将解读送回来源会话。如果宿主采用提供 `bindPassiveText` 的定制 QQ 出站适配器，插件会绑定原消息的群、QQ 账号和消息 ID，再由适配器被动回复原消息。插件给该路径的分析留出约 220 秒，并预留 QQ 投递时间。收到确认时记录消息 ID 的存在，投递结果不明确时本次任务只发起一次发送。

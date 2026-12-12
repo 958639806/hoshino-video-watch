@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
 import { existsSync } from "node:fs";
-import { mkdtemp, rm, writeFile } from "node:fs/promises";
+import { mkdtemp, readdir, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test, { after, before } from "node:test";
@@ -117,7 +117,9 @@ function checkFrames(result, pts, range, expectedCount) {
 
 test("watchVideo returns timestamped JPEG evidence for all three shots in the misleadingly named clip",
   { skip: skipMedia }, async () => {
-    const result = await watchVideo(source, { frames: 8 }, { pythonPath });
+    const tempRoot = join(directory, "state", "tmp", "hoshino-video-watch");
+    const result = await watchVideo(source, { frames: 8 }, { pythonPath, tempRoot });
+    assert.deepEqual(await readdir(tempRoot), []);
     const colors = checkFrames(result, sourceTimestamps(), [0, 6], 8);
     assert.deepEqual([...new Set(colors)], ["red", "yellow", "blue"]);
     assert.equal(result.details.duration, 6);

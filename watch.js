@@ -1,5 +1,5 @@
 import { spawn } from "node:child_process";
-import { mkdtemp, readFile, realpath, rm, stat } from "node:fs/promises";
+import { mkdir, mkdtemp, readFile, realpath, rm, stat } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { basename, dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -31,12 +31,13 @@ function stopWorker(proc) {
   }
 }
 
-function run(python, script, args, signal, timeoutMs) {
+function run(python, script, args, signal, timeoutMs, work) {
   signal?.throwIfAborted();
   return new Promise((resolveRun, rejectRun) => {
     const proc = spawn(python, [join(scripts, script), ...args], {
       windowsHide: true, detached: process.platform !== "win32", stdio: ["ignore", "pipe", "pipe"],
-      env: { ...process.env, PYTHONIOENCODING: "utf-8", PYTHONDONTWRITEBYTECODE: "1" },
+      env: { ...process.env, PYTHONIOENCODING: "utf-8", PYTHONDONTWRITEBYTECODE: "1",
+        TMP: work, TEMP: work, TMPDIR: work },
     });
     let stdout = "", stderr = "", stopped = "";
     const stop = (reason) => {
@@ -170,7 +171,7 @@ async function evidenceResult(folder, acquired, downloadRoot) {
 async function douyinSidecar(python, url, folder, configPath, signal) {
   try {
     const worker = await run(python, "ssh_douyin.py",
-      [url, "--output", folder, "--ssh-config", configPath], signal, 90_000);
+      [url, "--output", folder, "--ssh-config", configPath], signal, 90_000, dirname(folder));
     const receipt = JSON.parse(worker.stdout);
     if (worker.code || receipt.status !== "ok" || receipt.route !== "ssh_douyin") return;
     const manifest = await inside(folder, "evidence.json", mib);
@@ -279,7 +280,7 @@ async function inspectSource(python, source, hostname, sampleArgs, output, downl
     if (bili && config.biliMode === "ssh-frames") {
       const args = [media, "--output", output, ...sampleArgs];
       if (config.sshConfigPath) args.push("--ssh-config", config.sshConfigPath);
-      const scan = await run(python, "ssh_frames.py", args, signal, 560_000);
+      const scan = await run(python, "ssh_frames.py", args, signal, 560_000, dirname(output));
       let receipt;
       try { receipt = JSON.parse(scan.stdout); } catch { return failure("SSH 抽帧工具没有返回有效回执。"); }
       if (scan.code || receipt.status !== "ok" || receipt.route !== "ssh_frames") {
@@ -289,7 +290,7 @@ async function inspectSource(python, source, hostname, sampleArgs, output, downl
       return await evidenceResult(output, receipt, output);
     }
     const acquireArgs = [media, "--output", download];
-    const fetch = await run(python, "acquire_video.py", acquireArgs, signal, 265_000);
+    const fetch = await run(python, "acquire_video.py", acquireArgs, signal, 265_000, dirname(output));
     try { acquired = JSON.parse(fetch.stdout); } catch { return failure("视频链接解析器没有返回有效回执。"); }
     if (fetch.code || acquired.status !== "ok") {
       // Only the worker's sanitized, bounded reason is suitable for a group reply.
@@ -302,7 +303,7 @@ async function inspectSource(python, source, hostname, sampleArgs, output, downl
     }
     media = await inside(download, acquired.media_path, 512 * mib);
   }
-  const scan = await run(python, "inspect_video.py", [media, "--output", output, ...sampleArgs], signal, 385_000);
+  const scan = await run(python, "inspect_video.py", [media, "--output", output, ...sampleArgs], signal, 385_000, dirname(output));
   if (scan.code) return failure(inspectionError(scan.stderr));
   signal?.throwIfAborted();
   return await evidenceResult(output, acquired, download);
@@ -315,12 +316,15 @@ export async function watchVideo(source, options = {}, config = {}, signal) {
   if ((start != null && (!Number.isFinite(start) || start < 0)) ||
       (end != null && (!Number.isFinite(end) || end <= (start ?? 0))) ||
       (frames != null && (!Number.isInteger(frames) || frames < 2 || frames > 32))) return failure("请检查取样范围和帧数。");
-  const root = resolve(tmpdir());
-  let work;
+  let root, work;
   running++;
   try {
     signal?.throwIfAborted();
     const python = config.pythonPath || (process.platform === "win32" ? "python" : "python3");
+    root = config.tempRoot || tmpdir();
+    if (!isAbsolute(root)) throw new Error("invalid temp path");
+    if (config.tempRoot) await mkdir(root, { recursive: true, mode: 0o700 });
+    root = await realpath(root);
     work = await mkdtemp(join(root, "hoshino-watch-"));
     const hostname = source.kind === "url" ? new URL(source.value).hostname : undefined;
     const sampleArgs = [];

@@ -39,9 +39,13 @@ test("concurrent duplicate deliveries share one admission and completed deliveri
   const retry = d.dispatch(api, event, ctx, targets);
   await nextTick();
   assert.equal(calls, 1);
+  assert.equal(d.isPending(targets[0]), false);
   unblock({ runId: "worker-run" });
   assert.deepEqual(await Promise.all([first, retry]), [{ handled: true }, { handled: true }]);
+  assert.equal(d.isPending(targets[0]), true);
+  assert.equal(d.isPending({ ...targets[0], key: "unrelated" }), false);
   d.finish({}, { sessionKey: session, runId: "worker-run" });
+  assert.equal(d.isPending(targets[0]), false);
   assert.equal(d.worker(session), undefined);
   assert.deepEqual(await d.dispatch(api, event, ctx, targets), { handled: true });
   assert.equal(calls, 1);

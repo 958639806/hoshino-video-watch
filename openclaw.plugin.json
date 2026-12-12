@@ -1,8 +1,8 @@
 {
   "id": "hoshino-video-watch",
   "name": "星野看视频",
-  "description": "读取当前 QQ 消息内的视频，结合带时间的画面与字幕或转写回答群友。",
-  "version": "0.1.12",
+  "description": "读取 QQ 群聊和私聊分享的视频，根据带时间的画面、字幕或转写回答问题。",
+  "version": "0.1.13",
   "activation": { "onStartup": true },
   "skills": ["."],
   "contracts": { "conversationAccess": ["read"], "tools": ["hoshino_watch_video", "hoshino_video_evidence"] },

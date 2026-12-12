@@ -238,5 +238,11 @@ export function createVideoDispatch({ now = Date.now, detach, signal } = {}) {
     if (worker(sessionKey) === entry && evidenceStatuses.has(details?.status)) entry.hasEvidence = true;
   }
 
-  return { dispatch, worker, guard, finish, noteEvidence };
+  function isPending(target) {
+    sweep(now());
+    return [...workers.values()].some(entry =>
+      (entry.passive || entry.runId) && entry.targets.some(item => item.key === target.key));
+  }
+
+  return { dispatch, worker, guard, finish, noteEvidence, isPending };
 }

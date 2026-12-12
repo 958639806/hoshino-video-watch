@@ -122,3 +122,38 @@ test("the worker deadline fires during idle ingress and releases its waiter", as
   assert.equal(await waiting, undefined);
   assert.equal(activeSignal.aborted, true);
 });
+
+test("one explicit reread can recover expired evidence without starting duplicate workers", async () => {
+  let now = 0, calls = 0;
+  const video = target("reread");
+  const auto = createAutomaticWatch(async () => ({ number: ++calls }), { now: () => now });
+  auto.prepare([video]);
+  await setImmediate();
+  now += 2 * 60_000;
+  auto.prepare([video]);
+  assert.equal(auto.status(video), undefined);
+  auto.prepare([video, video], {}, { allowReread: true });
+  assert.equal((await auto.take(video)).number, 2);
+  auto.prepare([video], {}, { allowReread: true });
+  assert.equal(auto.status(video), undefined);
+  assert.equal(calls, 2);
+});
+
+test("an explicit cancellation aborts the worker and advances the queue", async () => {
+  const first = target("cancelled"), next = target("next");
+  let active;
+  const auto = createAutomaticWatch((source, _, __, signal) => {
+    if (source.value === next.source.value) return { ok: true };
+    active = signal;
+    return new Promise(done => signal.addEventListener("abort", () => done(undefined)));
+  });
+  const controller = new AbortController();
+  auto.prepare([first, next]);
+  const pending = auto.take(first, {}, {}, controller.signal, { cancelOnAbort: true });
+  await setImmediate();
+  controller.abort();
+  assert.equal(await pending, undefined);
+  assert.equal(active.aborted, true);
+  assert.equal(auto.status(first), undefined);
+  assert.deepEqual(await auto.take(next), { ok: true });
+});

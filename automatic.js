@@ -4,7 +4,7 @@ const queueLifetime = 2 * 60_000;
 const workerLifetime = 11 * 60_000;
 const resultLifetime = 2 * 60_000;
 const recentLifetime = 30 * 60_000;
-const configFields = ["pythonPath", "asrModel", "sshConfigPath", "douyinSshConfigPath", "biliMode"];
+const configFields = ["pythonPath", "asrModel", "sshConfigPath", "douyinSshConfigPath", "biliMode", "tempRoot"];
 
 export function createAutomaticWatch(watchVideo, { now = Date.now, runInBackground = work => work() } = {}) {
   const jobs = new Map();
@@ -32,7 +32,7 @@ export function createAutomaticWatch(watchVideo, { now = Date.now, runInBackgrou
     for (const job of jobs.values()) {
       if (job.expires <= timestamp) remove(job);
     }
-    for (const [key, expires] of recent) {
+    for (const [key, { expires }] of recent) {
       if (expires > timestamp) break;
       recent.delete(key);
     }
@@ -82,18 +82,22 @@ export function createAutomaticWatch(watchVideo, { now = Date.now, runInBackgrou
     }
   }
 
-  function prepare(targets, config = {}) {
+  function prepare(targets, config = {}, { allowReread = false } = {}) {
     if (closed) return;
     prune();
     for (const { key, source, options = {} } of targets) {
-      if (recent.has(key)) continue;
+      const prior = recent.get(key);
+      if (jobs.has(key) || (prior && (!allowReread || prior.reread))) continue;
       if (jobs.size >= queueLimit) {
         const oldestResult = [...jobs.values()].find(job => job.state === "ready");
         if (!oldestResult) break;
         remove(oldestResult);
       }
-      if (recent.size >= recentLimit) recent.delete(recent.keys().next().value);
-      recent.set(key, now() + recentLifetime);
+      if (prior) prior.reread = true;
+      else {
+        if (recent.size >= recentLimit) recent.delete(recent.keys().next().value);
+        recent.set(key, { expires: now() + recentLifetime, reread: false });
+      }
       let resolve;
       const promise = new Promise(done => { resolve = done; });
       const job = { key, source: { ...source }, options, config: { ...config }, state: "queued",
@@ -109,7 +113,7 @@ export function createAutomaticWatch(watchVideo, { now = Date.now, runInBackgrou
     return jobs.get(target?.key)?.state;
   }
 
-  function take(target, options = {}, config = {}, signal) {
+  function take(target, options = {}, config = {}, signal, { cancelOnAbort = false } = {}) {
     if (!target || options.start !== undefined || options.end !== undefined || options.frames !== undefined) return;
     prune();
     const job = jobs.get(target.key);
@@ -119,7 +123,10 @@ export function createAutomaticWatch(watchVideo, { now = Date.now, runInBackgrou
     if (job.state === "ready") remove(job);
     if (!signal) return job.promise;
     return new Promise(resolve => {
-      const cancelled = () => resolve(undefined);
+      const cancelled = () => {
+        if (cancelOnAbort) remove(job);
+        resolve(undefined);
+      };
       signal.addEventListener("abort", cancelled, { once: true });
       if (signal.aborted) cancelled();
       void job.promise.then(result => {

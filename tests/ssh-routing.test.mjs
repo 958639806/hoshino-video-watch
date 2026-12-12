@@ -4,7 +4,7 @@ import { EventEmitter } from "node:events";
 import { mkdirSync, writeFileSync } from "node:fs";
 import { registerHooks, syncBuiltinESMExports } from "node:module";
 import { tmpdir } from "node:os";
-import { basename, join } from "node:path";
+import { basename, dirname, join } from "node:path";
 import { PassThrough } from "node:stream";
 import test from "node:test";
 
@@ -54,10 +54,12 @@ function writeEvidence(output, bilibiliComments) {
 // Every worker launch is intercepted, including any unexpected fallback.
 function mockWorkers(t, remoteFailure, douyinReply, bilibiliComments) {
   const calls = [];
-  const stub = t.mock.method(childProcess, "spawn", (program, [scriptPath, ...args]) => {
+  const stub = t.mock.method(childProcess, "spawn", (program, [scriptPath, ...args], { env }) => {
     assert.equal(program, python);
     const script = basename(scriptPath);
-    calls.push({ script, args });
+    const work = dirname(args[args.indexOf("--output") + 1]);
+    assert.deepEqual([env.TMP, env.TEMP, env.TMPDIR], [work, work, work]);
+    calls.push({ script, args, work });
     const proc = Object.assign(new EventEmitter(), { stdout: new PassThrough(), stderr: new PassThrough() });
     setImmediate(() => {
       const output = args[args.indexOf("--output") + 1];
@@ -69,7 +71,9 @@ function mockWorkers(t, remoteFailure, douyinReply, bilibiliComments) {
         writeEvidence(output, bilibiliComments);
         receipt = { status: "ok", route: "ssh_frames", part: 2 };
       } else if (script === "ssh_douyin.py" && douyinReply?.evidence) {
-        assert.deepEqual(calls.slice(0, 2).map(call => call.script), ["acquire_video.py", "ssh_douyin.py"]);
+        // A separate range request can start its own acquisition before either worker completes.
+        const batch = calls.filter(call => call.work === work);
+        assert.deepEqual(batch.slice(0, 2).map(call => call.script), ["acquire_video.py", "ssh_douyin.py"]);
         mkdirSync(output);
         for (const name of douyinReply.gallery ?? []) {
           writeFileSync(join(output, name), Buffer.from(jpeg, "base64"));
