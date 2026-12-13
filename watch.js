@@ -155,12 +155,15 @@ async function evidenceResult(folder, acquired, downloadRoot) {
       track.segments, 3600)));
   }
   if (data.asr.segments.length) {
-    content.push(text(timedText("本地语音识别", data.asr.segments, 7200)));
+    const mimo = data.asr.provider === "mimo-v2.5-asr";
+    const label = mimo ? "MiMo 语音识别（时间为分段范围）" : "本地语音识别";
+    content.push(text(timedText(label, data.asr.segments, mimo ? 12800 : 7200)));
   }
   const result = {
     content,
     details: { status: "frames_returned", duration: data.duration_s, range: data.range_s,
       frameTimes: frames.map(f => f.time_s), audioStreams: data.audio_streams.length, asrStatus: data.asr.status,
+      ...(data.asr.provider && { asrProvider: data.asr.provider }),
       ...(acquired?.route ? { route: acquired.route, part: acquired.part } : {}) },
   };
   return acquired?.route === "ssh_frames"
@@ -302,6 +305,9 @@ async function inspectSource(python, source, hostname, sampleArgs, output, downl
       return failure(`未取得可播放的视频${reason ? `（${reason}）` : ""}。可以直接发视频文件。`);
     }
     media = await inside(download, acquired.media_path, 512 * mib);
+    if (config.mimoAsrKeyFile && acquired.subtitle_path) {
+      sampleArgs.push("--subtitle-file", await inside(download, acquired.subtitle_path, mib));
+    }
   }
   const scan = await run(python, "inspect_video.py", [media, "--output", output, ...sampleArgs], signal, 385_000, dirname(output));
   if (scan.code) return failure(inspectionError(scan.stderr));
@@ -332,6 +338,7 @@ export async function watchVideo(source, options = {}, config = {}, signal) {
     if (end != null) sampleArgs.push("--end", String(end));
     if (frames != null) sampleArgs.push("--frames", String(frames));
     if (config.asrModel) sampleArgs.push("--asr-model", config.asrModel);
+    if (config.mimoAsrKeyFile) sampleArgs.push("--mimo-key-file", config.mimoAsrKeyFile);
     const video = inspectSource(python, source, hostname, sampleArgs, join(work, "evidence"),
       join(work, "download"), config, signal).catch(err => workerError(err, signal));
     if (!douyinHosts.has(hostname) || !config.douyinSshConfigPath || start != null || end != null || frames != null)

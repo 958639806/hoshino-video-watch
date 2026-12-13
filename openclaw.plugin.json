@@ -2,7 +2,7 @@
   "id": "hoshino-video-watch",
   "name": "星野看视频",
   "description": "读取 QQ 群聊和私聊分享的视频，根据带时间的画面、字幕或转写回答问题。",
-  "version": "0.1.13",
+  "version": "0.1.14",
   "activation": { "onStartup": true },
   "skills": ["."],
   "contracts": { "conversationAccess": ["read"], "tools": ["hoshino_watch_video", "hoshino_video_evidence"] },
@@ -12,6 +12,7 @@
     "properties": {
       "pythonPath": { "type": "string", "minLength": 1 },
       "asrModel": { "type": "string", "minLength": 1 },
+      "mimoAsrKeyFile": { "type": "string", "minLength": 1, "description": "小米 MiMo ASR 专用密钥文件的绝对路径。配置后，字幕不足时将音频片段发送给小米转写。" },
       "sshConfigPath": { "type": "string", "minLength": 1 },
       "douyinSshConfigPath": { "type": "string", "minLength": 1 },
       "biliMode": { "type": "string", "enum": ["direct", "ssh-frames"] }

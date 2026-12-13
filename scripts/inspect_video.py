@@ -1,4 +1,4 @@
-"""Extract timestamped evidence from a staged, local video without contacting a service."""
+"""Extract timestamped evidence from local media, with optional speech recognition."""
 
 import argparse
 import html
@@ -288,39 +288,55 @@ def asr_worker(model_dir, wav_file):
     print(json.dumps(result, allow_nan=False))
 
 
-def extract_asr(ff, media, stream, model, start, end, stage, deadline):
-    if not model:
+def transcribe_wav(wav_file, model, mimo_key_file, start, end, stream_index):
+    """Use the same clock and provider selection for local and SSH audio."""
+    deadline = time.monotonic() + ASR_LIMIT
+    audio_end = min(end, start + MAX_ASR_SECONDS)
+    result = None
+    if mimo_key_file:
+        import mimo_asr
+        result = mimo_asr.transcribe(wav_file, mimo_key_file, start, min(deadline, time.monotonic() + 65))
+    if model and model.is_dir() and (not result or not result["segments"]):
+        cmd = [sys.executable, Path(__file__).resolve(), "--asr-worker", model.resolve(), wav_file]
+        result = json.loads(run_tool(cmd, deadline, timeout=ASR_LIMIT))
+        for segment in result["segments"]:
+            for field in ("start_s", "end_s"):
+                segment[field] = round(min(audio_end, max(start, start + segment[field])), 3)
+        result["segments"] = [s for s in result["segments"] if s["end_s"] > s["start_s"]]
+    if result is None:
+        return {"status": "local_model_missing", "segments": []}
+    if audio_end < end and result["status"] in ("ok", "empty"):
+        result["status"] = "partial"
+    result.update(stream_index=stream_index, range_s=[start, audio_end])
+    return result
+
+
+def extract_asr(ff, media, stream, model, start, end, stage, deadline, *, mimo_key_file=None, tracks=()):
+    if not model and not mimo_key_file:
         return {"status": "not_requested", "segments": []}
     if stream is None:
         return {"status": "no_audio", "segments": []}
-    if end - start > MAX_ASR_SECONDS:
+    if mimo_key_file:
+        import mimo_asr
+        if mimo_asr.captions_cover(tracks, start, end):
+            return {"status": "captions_available", "segments": []}
+    elif end - start > MAX_ASR_SECONDS:
         return {"status": "range_exceeds_900s", "segments": []}
-    if not model.is_dir():
+    elif not model.is_dir():
         return {"status": "local_model_missing", "segments": []}
+    audio_end = min(end, start + MAX_ASR_SECONDS)
     wav_file = stage / "asr-input.wav"
     try:
         # Insert silence for late-starting or discontinuous audio and put ASR offsets on the media clock.
-        af = f"atrim=start={start:.6f}:end={end:.6f},asetpts=PTS-{start:.6f}/TB,aresample=16000:async=1:first_pts=0"
+        af = f"atrim=start={start:.6f}:end={audio_end:.6f},asetpts=PTS-{start:.6f}/TB,aresample=16000:async=1:first_pts=0"
         run_tool([*ff, "-ss", f"{start:.6f}", "-copyts", "-start_at_zero", *INPUT_OPTIONS,
                   "-threads", "2", "-i", media, "-map", f"0:{stream['index']}", "-af", af,
-                  "-t", f"{end - start:.6f}", "-ac", "1", "-ar", "16000", "-c:a", "pcm_s16le",
+                  "-t", f"{audio_end - start:.6f}", "-ac", "1", "-ar", "16000", "-c:a", "pcm_s16le",
                   wav_file], deadline)
         with wave.open(str(wav_file), "rb") as source:
             if not source.getnframes():
                 return {"status": "no_audio_in_range", "segments": []}
-        cmd = [sys.executable, Path(__file__).resolve(), "--asr-worker", model.resolve(), wav_file]
-        output = run_tool(cmd, time.monotonic() + ASR_LIMIT, timeout=ASR_LIMIT)
-        result = json.loads(output)
-        aligned = []
-        for segment in result["segments"]:
-            segment["start_s"] = round(min(end, max(start, start + segment["start_s"])), 3)
-            segment["end_s"] = round(min(end, max(start, start + segment["end_s"])), 3)
-            if segment["end_s"] > segment["start_s"]:
-                aligned.append(segment)
-        result["segments"] = aligned
-        result["stream_index"] = stream["index"]
-        result["range_s"] = [start, end]
-        return result
+        return transcribe_wav(wav_file, model, mimo_key_file, start, end, stream["index"])
     except (OSError, ValueError, EOFError, wave.Error):
         return {"status": "unavailable", "segments": []}
     finally:
@@ -372,7 +388,13 @@ def inspect(args):
             targets, strategy = plan_frames(ff, media, video, visual_start, visual_end, args.frames, deadline)
             frames = extract_frames(ff, media, video, visual_start, visual_end, targets, stage, deadline)
             subs = extract_subtitles(ff, media, streams, start, end, stage, deadline)
-            asr = extract_asr(ff, media, selected_audio, model, start, end, stage, deadline)
+            mimo_key = getattr(args, "mimo_key_file", None)
+            tracks = list(subs)
+            if mimo_key and getattr(args, "subtitle_file", None):
+                from bilibili_captions import read_captions
+                tracks.extend(read_captions(local_path(args.subtitle_file), "platform", start, end))
+            asr = extract_asr(ff, media, selected_audio, model, start, end, stage, deadline,
+                              mimo_key_file=mimo_key, tracks=tracks)
             evidence = {
                 "schema_version": 1, "duration_s": duration, "range_s": [start, end],
                 "format_start_s": origin, "video_stream": {**metadata(video), "range_s": video_range},
@@ -401,6 +423,8 @@ def main():
     parser.add_argument("--end", type=float)
     parser.add_argument("--frames", type=int, default=12, help="number of target timestamps, 2..32")
     parser.add_argument("--asr-model", help="local faster-whisper model directory")
+    parser.add_argument("--mimo-key-file", type=Path, help="absolute path to a private Xiaomi MiMo ASR key file")
+    parser.add_argument("--subtitle-file", help="local WebVTT sidecar used to check speech coverage")
     inspect(parser.parse_args())
 
 

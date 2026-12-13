@@ -149,6 +149,15 @@ test("a file with a video extension and invalid media bytes produces no image ev
     assert.match(result.content[0].text, /解码/u);
   });
 
+test("an unreadable MiMo key preserves timestamped frames", { skip: skipMedia }, async () => {
+  const result = await watchVideo(source, { frames: 2 },
+    { pythonPath, mimoAsrKeyFile: join(directory, "missing.key") });
+  assert.equal(result.details.status, "frames_returned", result.content[0]?.text);
+  assert.equal(result.details.asrStatus, "unavailable");
+  assert.equal(result.content.filter(part => part.type === "image").length, 2);
+  assert.doesNotMatch(JSON.stringify(result), /missing\.key/);
+});
+
 test("the configured local ASR handles an audio track without fabricating speech",
   { skip: skipMedia || (!asrModel && "Set HOSHINO_WATCH_ASR_MODEL to a local faster-whisper model") }, async t => {
     if (!existsSync(join(asrModel, "model.bin"))) return t.skip("Missing local ASR model.bin");

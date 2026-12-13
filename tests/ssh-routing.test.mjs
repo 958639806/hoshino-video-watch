@@ -36,7 +36,7 @@ const sdk = registerHooks({ resolve(specifier, context, next) {
 let plugin;
 try { ({ default: plugin } = await import("../index.js")); } finally { sdk.deregister(); }
 
-function writeEvidence(output, bilibiliComments) {
+function writeEvidence(output, bilibiliComments, asr = { status: "not_requested", segments: [] }) {
   mkdirSync(join(output, "frames"), { recursive: true });
   const frames = frameTimes.map((time_s, i) => {
     const path = `frames/${i + 1}.jpg`;
@@ -45,14 +45,14 @@ function writeEvidence(output, bilibiliComments) {
   });
   writeFileSync(join(output, "evidence.json"), JSON.stringify({
     duration_s: 6, range_s: [1.5, 4.75], frames,
-    audio_streams: [], subtitles: [], asr: { status: "not_requested", segments: [] },
+    audio_streams: [], subtitles: [], asr,
     bilibili_comments: bilibiliComments,
   }));
 }
 
 // Keep the real plugin hooks, routing, filesystem validation and result builder.
 // Every worker launch is intercepted, including any unexpected fallback.
-function mockWorkers(t, remoteFailure, douyinReply, bilibiliComments) {
+function mockWorkers(t, remoteFailure, douyinReply, bilibiliComments, asr) {
   const calls = [];
   const stub = t.mock.method(childProcess, "spawn", (program, [scriptPath, ...args], { env }) => {
     assert.equal(program, python);
@@ -68,7 +68,7 @@ function mockWorkers(t, remoteFailure, douyinReply, bilibiliComments) {
       if (script === "ssh_frames.py" && remoteFailure) {
         ({ receipt, code } = remoteFailure);
       } else if (script === "ssh_frames.py") {
-        writeEvidence(output, bilibiliComments);
+        writeEvidence(output, bilibiliComments, asr);
         receipt = { status: "ok", route: "ssh_frames", part: 2 };
       } else if (script === "ssh_douyin.py" && douyinReply?.evidence) {
         // A separate range request can start its own acquisition before either worker completes.
@@ -89,7 +89,7 @@ function mockWorkers(t, remoteFailure, douyinReply, bilibiliComments) {
         writeFileSync(media_path, "stand-in for acquired media");
         receipt = { status: "ok", media_path };
       } else if (script === "inspect_video.py") {
-        writeEvidence(output);
+        writeEvidence(output, undefined, asr);
         receipt = { frames: frameTimes.length };
       } else {
         code = 1;
@@ -154,6 +154,28 @@ function assertEvidence(result) {
 }
 
 const ssh = { biliMode: "ssh-frames", sshConfigPath: sshConfig };
+
+test("a configured QQ attachment, public link and SSH share forward only the key path to the ASR worker", async t => {
+  const transcript = { provider: "mimo-v2.5-asr", status: "partial",
+    segments: [{ start_s: 1.5, end_s: 4.75, text: "看结尾的反转" }] };
+  const calls = mockWorkers(t, undefined, undefined, undefined, transcript);
+  const mimoAsrKeyFile = join(tmpdir(), "private-asr-key");
+  for (const [source, config] of [[attachment, {}], [douyin, {}], [short, ssh]]) {
+    const result = await fromQQ(source, { ...config, mimoAsrKeyFile });
+    assertEvidence(result);
+    assert.equal(result.details.asrProvider, transcript.provider);
+    assert.equal(result.details.asrStatus, "partial");
+    const speech = result.content.find(part => part.type === "text" && part.text.startsWith("MiMo "));
+    assert.match(speech?.text, /MiMo.*\n1\.50–4\.75s "看结尾的反转"/u);
+    assert.equal(JSON.stringify(result).includes("private-asr-key"), false);
+  }
+  assert.deepEqual(calls.map(call => call.script),
+    ["inspect_video.py", "acquire_video.py", "inspect_video.py", "ssh_frames.py"]);
+  for (const { script, args } of calls) {
+    if (script === "acquire_video.py") assert.equal(args.includes(mimoAsrKeyFile), false);
+    else assert.equal(args[args.indexOf("--mimo-key-file") + 1], mimoAsrKeyFile);
+  }
+});
 
 for (const [name, url] of [["Bilibili", direct], ["b23", short]]) {
   test(`an unmentioned ${name} share uses the configured SSH worker and reuses the result`, async t => {

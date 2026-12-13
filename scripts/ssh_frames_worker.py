@@ -21,10 +21,10 @@ SPEECH_LIMIT = 15 * 1024 * 1024
 
 
 def speech_clip(media, stream, start, end, output):
-    if end - start > inspect_video.MAX_ASR_SECONDS:
-        return "range_exceeds_900s"
     if not stream:
         return "no_audio_in_range"
+    # Keep the full visual range, but bound the audio transfer to the first 15 minutes.
+    end = min(end, start + inspect_video.MAX_ASR_SECONDS)
     clip = output / "speech.ulaw"
     archive = output / "speech.ulaw.gz"
     filters = (f"atrim=start={start:.6f}:end={end:.6f},asetpts=PTS-{start:.6f}/TB,"
@@ -66,7 +66,7 @@ def run(job, request):
         finish_comments = start_comments(acquired.get("bilibili_aid"))
         media = Path(acquired["media_path"])
         with redirect_stdout(io.StringIO()):
-            inspect_video.inspect(Namespace(input=media, output=output, asr_model=None,
+            inspect_video.inspect(Namespace(input=media, output=output, asr_model=None, mimo_key_file=None,
                                             start=request["start"], end=request["end"], frames=request["frames"]))
         manifest = output / "evidence.json"
         evidence = json.loads(manifest.read_text(encoding="utf-8"))

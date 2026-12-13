@@ -9,11 +9,12 @@ from pathlib import Path
 import struct
 import sys
 import tempfile
-import time
 import wave
+import zlib
 
 import acquire_video as acquire
 import inspect_video as inspect
+import mimo_asr
 from ssh_channel import collect
 
 
@@ -70,8 +71,8 @@ def ulaw_sample(byte):
     return struct.pack("<h", -magnitude if value & 128 else magnitude)
 
 
-def transcribe(evidence, stage, model):
-    if model and not model.is_dir():
+def transcribe(evidence, stage, model, mimo_key_file=None):
+    if not mimo_key_file and model and not model.is_dir():
         evidence["asr"]["status"] = "local_model_missing"
         return
     if evidence["asr"]["status"] != "audio_ready":
@@ -80,7 +81,16 @@ def transcribe(evidence, stage, model):
     wav = stage / "speech.wav"
     start, end = evidence["range_s"]
     try:
-        max_samples = math.ceil((end - start) * 16000) + 1
+        if mimo_key_file:
+            tracks = evidence.get("platform_subtitles", []) + evidence.get("subtitles", [])
+            if mimo_asr.captions_cover(tracks, start, end):
+                evidence["asr"]["status"] = "captions_available"
+                return
+        elif end - start > inspect.MAX_ASR_SECONDS:
+            evidence["asr"]["status"] = "range_exceeds_900s"
+            return
+        duration = min(end - start, inspect.MAX_ASR_SECONDS)
+        max_samples = math.ceil(duration * 16000) + 1
         if not 1 <= max_samples <= inspect.MAX_ASR_SECONDS * 16000 + 1:
             raise ValueError("invalid speech range")
         table = [ulaw_sample(value) for value in range(256)]
@@ -92,15 +102,13 @@ def transcribe(evidence, stage, model):
                 if samples > max_samples:
                     raise ValueError("invalid speech length")
                 dest.writeframesraw(b"".join(map(table.__getitem__, chunk)))
-        command = [sys.executable, Path(inspect.__file__), "--asr-worker", model, wav]
-        result = json.loads(inspect.run_tool(command, time.monotonic() + inspect.ASR_LIMIT, inspect.ASR_LIMIT))
-        for segment in result["segments"]:
-            for key in ("start_s", "end_s"):
-                segment[key] = round(min(end, max(start, start + segment[key])), 3)
-        result["segments"] = [s for s in result["segments"] if s["end_s"] > s["start_s"]]
-        result.update(range_s=[start, end], stream_index=evidence["audio_streams"][0]["stream_index"])
-        evidence["asr"] = result
-    except (OSError, ValueError, EOFError, wave.Error):
+        if not samples:
+            evidence["asr"]["status"] = "no_audio_in_range"
+            return
+        evidence["asr"] = inspect.transcribe_wav(
+            wav, model, mimo_key_file, start, end, evidence["audio_streams"][0]["stream_index"],
+        )
+    except (OSError, ValueError, EOFError, wave.Error, zlib.error):
         evidence["asr"] = {"status": "unavailable", "segments": [], "range_s": [start, end]}
     finally:
         audio.unlink(missing_ok=True)
@@ -116,6 +124,7 @@ def main():
     parser.add_argument("--frames", type=int, default=12)
     parser.add_argument("--ssh-config")
     parser.add_argument("--asr-model")
+    parser.add_argument("--mimo-key-file", help="private MiMo ASR key file on the gateway")
     args = parser.parse_args()
     site, url = acquire.canonical(args.url)
     if site != "bilibili":
@@ -127,14 +136,15 @@ def main():
     if output.exists():
         raise acquire.Unavailable("output_exists")
     model = inspect.local_path(args.asr_model) if args.asr_model else None
+    mimo_key_file = Path(args.mimo_key_file) if args.mimo_key_file else None
     config = read_config(args.ssh_config)
     output.parent.mkdir(parents=True, exist_ok=True)
     with tempfile.TemporaryDirectory(dir=output.parent) as tmp:
         stage = Path(tmp) / "result"
         stage.mkdir()
         with connect(config) as client:
-            evidence = collect(client, url, args, stage, bool(model and model.is_dir()))
-        transcribe(evidence, stage, model)
+            evidence = collect(client, url, args, stage, bool(mimo_key_file or (model and model.is_dir())))
+        transcribe(evidence, stage, model, mimo_key_file)
         (stage / "evidence.json").write_text(json.dumps(evidence, ensure_ascii=False, indent=2,
                                                       allow_nan=False) + "\n", encoding="utf-8")
         stage.rename(output)

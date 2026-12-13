@@ -46,6 +46,7 @@ test("results are scoped to the bound message, source, and sampling config", asy
   assert.equal(auto.take(b, {}, { asrModel: "known-model" }), undefined);
   assert.equal(auto.take(target(a.key, "/qq/unbound.mp4"), {}, { asrModel: "known-model" }), undefined);
   assert.equal(auto.take(a, {}, { asrModel: "other-model" }), undefined);
+  assert.equal(auto.take(a, {}, { asrModel: "known-model", mimoAsrKeyFile: "another-key-file" }), undefined);
   assert.equal(await auto.take(a, {}, { asrModel: "known-model" }), result);
 });
 
